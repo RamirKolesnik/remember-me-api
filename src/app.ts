@@ -432,21 +432,23 @@ export async function buildApp(deps: Deps): Promise<FastifyInstance> {
     await app.register(sandboxRoutes, { db, frontendUrl: config.frontendUrl, onActivated: () => stories.kick() })
   }
 
-  // The visitor's own frames and the gifts they gave, by owner key. The gift
-  // link of a wrapped gift is only ever shown to its giver.
+  // The visitor's own frames and the gifts they gave that are still wrapped,
+  // by owner key. An opened gift is the recipient's: it leaves the giver's
+  // list, and the giver never sees the recipient's frame through it.
   app.get('/me/frames', async (req, reply) => {
     reply.header('cache-control', 'private, no-store')
     const owner = await ownerOf(req)
     if (!owner) return reply.code(401).send({ error: 'owner_key_required' })
     const { rows } = await db.query<FrameRow & { gifted_by: string | null; owner_id: string | null; gift_token: string | null }>(
       `select ${FRAME_COLUMNS}, owner_id, gifted_by, gift_token from frames
-       where status = 'active' and (owner_id = $1 or gifted_by = $1) order by number`, [owner],
+       where status = 'active' and (owner_id = $1 or (gifted_by = $1 and gift_state = 'wrapped'))
+       order by number`, [owner],
     )
     return {
       frames: rows.filter((r) => r.owner_id === owner).map(toFrame),
-      gifts: rows.filter((r) => r.gifted_by === owner).map((r) => ({
+      gifts: rows.filter((r) => r.gifted_by === owner && r.gift_state === 'wrapped').map((r) => ({
         ...toFrame(r),
-        giftToken: r.gift_state === 'wrapped' ? r.gift_token : null,
+        giftToken: r.gift_token,
       })),
     }
   })
