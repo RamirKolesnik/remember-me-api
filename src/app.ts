@@ -1,6 +1,6 @@
-import Fastify, { type FastifyInstance } from 'fastify'
+import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify'
 import cors from '@fastify/cors'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import type pg from 'pg'
 import type { Config } from './config.ts'
 import type { CaptchaVerifier } from './adapters/captcha.ts'
@@ -38,9 +38,14 @@ interface FrameRow {
   photo_key: string | null
   country: string | null
   paid_at: Date | null
+  gift_state: 'wrapped' | 'unwrapped' | null
 }
 
-const FRAME_COLUMNS = 'id, number, x, y, size, zone, name, note, photo_key, country, paid_at'
+const FRAME_COLUMNS = 'id, number, x, y, size, zone, name, note, photo_key, country, paid_at, gift_state'
+/** Owner keys are random UUIDs (v4) made by the site and sent in this header. */
+const OWNER_HEADER = 'x-owner-key'
+const OWNER_KEY = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+const GIFT_TOKEN = '^[A-Za-z0-9_-]{32,64}$'
 const MAX_VIEW_CELLS = 250_000 // a 500x500 window at most per request
 const RECENT_MAX = 30
 const RECENT_TTL_MS = 3_000
@@ -58,7 +63,25 @@ export async function buildApp(deps: Deps): Promise<FastifyInstance> {
     photoUrl: r.photo_key ? `${config.publicUrl}/photos/${r.photo_key}` : null,
     country: r.country,
     placedAt: r.paid_at,
+    // 'wrapped': a gift box on the wall, no name or photo yet.
+    gift: r.gift_state,
   })
+
+  /** The owner behind the request's key, made on first use; null without a valid key. */
+  async function ownerOf(req: FastifyRequest): Promise<string | null> {
+    const raw = req.headers[OWNER_HEADER]
+    const key = typeof raw === 'string' ? raw.trim().toLowerCase() : ''
+    if (!OWNER_KEY.test(key)) return null
+    const hash = createHash('sha256').update(key).digest()
+    const { rows } = await db.query<{ id: string }>('select owner_of($1) as id', [hash])
+    return rows[0]?.id ?? null
+  }
+
+  async function photoExists(key: string | undefined): Promise<boolean> {
+    if (!key) return true
+    const { rowCount } = await db.query('select 1 from photos where id = $1', [key])
+    return !!rowCount
+  }
 
   /**
    * Frames sold per zone. Frames are forever (hidden ones keep their cells),
@@ -302,36 +325,39 @@ export async function buildApp(deps: Deps): Promise<FastifyInstance> {
 
   interface ReserveBody {
     x: number; y: number; size?: number
-    name: string; note?: string; photoKey?: string; captchaToken?: string
+    /** Not needed for a gift: the recipient names it when they unwrap it. */
+    name?: string; note?: string; photoKey?: string; captchaToken?: string
+    gift?: boolean
   }
 
   app.post<{ Body: ReserveBody }>('/reservations', {
     schema: {
       body: {
         type: 'object',
-        required: ['x', 'y', 'name'],
+        required: ['x', 'y'],
         additionalProperties: false,
         properties: {
           x: cellSchema, y: cellSchema, size: sizeSchema,
-          name: { type: 'string', minLength: 1, maxLength: NAME_MAX },
+          name: { type: 'string', maxLength: NAME_MAX },
           note: { type: 'string', maxLength: NOTE_MAX },
           photoKey: { type: 'string', pattern: '^[A-Za-z0-9_-]{8,40}$' },
           captchaToken: { type: 'string', maxLength: 4096 },
+          gift: { type: 'boolean' },
         },
       },
     },
   }, async (req, reply) => {
     const b = req.body
-    const name = b.name.trim()
-    const note = (b.note ?? '').trim()
+    const gift = b.gift === true
+    // A gift carries no name, note or photo: the recipient adds them.
+    const name = gift ? '' : (b.name ?? '').trim()
+    const note = gift ? '' : (b.note ?? '').trim()
+    const photoKey = gift ? undefined : b.photoKey
     const placement = placementError(b.x, b.y)
     if (placement) return reply.code(422).send({ error: placement })
-    if (!name) return reply.code(422).send({ error: 'name_required' })
+    if (!gift && !name) return reply.code(422).send({ error: 'name_required' })
     if (containsLink(name) || containsLink(note)) return reply.code(422).send({ error: 'links_not_allowed' })
-    if (b.photoKey) {
-      const { rowCount } = await db.query('select 1 from photos where id = $1', [b.photoKey])
-      if (!rowCount) return reply.code(422).send({ error: 'unknown_photo' })
-    }
+    if (!(await photoExists(photoKey))) return reply.code(422).send({ error: 'unknown_photo' })
     if (!(await captcha.verify(b.captchaToken, req.ip))) return reply.code(403).send({ error: 'captcha_failed' })
     if (!payments.configured) return reply.code(503).send({ error: 'payments_unavailable' })
 
@@ -343,11 +369,13 @@ export async function buildApp(deps: Deps): Promise<FastifyInstance> {
     const zone = z.zone.id
     const price = z.priceCents
 
+    const owner = await ownerOf(req)
+    const giftToken = gift ? randomBytes(24).toString('base64url') : null
     let id: string
     try {
       const { rows } = await db.query<{ id: string }>(
-        'select reserve_frame($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) as id',
-        [b.x, b.y, FRAME_SIZE, zone, price, name, note, b.photoKey ?? null, req.ip, config.reservationMinutes],
+        'select reserve_frame($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) as id',
+        [b.x, b.y, FRAME_SIZE, zone, price, name, note, photoKey ?? null, req.ip, config.reservationMinutes, owner, giftToken],
       )
       id = rows[0]!.id
     } catch (err) {
@@ -365,17 +393,20 @@ export async function buildApp(deps: Deps): Promise<FastifyInstance> {
       }
       throw err
     }
-    // Only the country is kept. A failed lookup leaves it unknown.
-    const country = await countryOf(req.headers, req.ip)
+    // Only the country is kept. A failed lookup leaves it unknown. A gift
+    // takes the recipient's country when it is unwrapped, not the giver's.
+    const country = gift ? null : await countryOf(req.headers, req.ip)
     if (country) await db.query('update frames set country = $1 where id = $2', [country, id])
 
     const expiresAt = new Date(Date.now() + config.reservationMinutes * 60_000)
     const checkout = await payments.createCheckout({
       frameId: id, priceCents: price, expiresAt,
-      description: `The Living Wall — frame at (${b.x}, ${b.y})`,
+      description: `The Living Wall — ${gift ? 'gift' : 'frame'} at (${b.x}, ${b.y})`,
     })
     return reply.code(201).send({
       id: Number(id), priceCents: price, priceUsd: price / 100, zone, expiresAt, checkoutUrl: checkout.url,
+      // The gift link (/gift/<token>) works once the gift is paid.
+      giftToken,
     })
   })
 
@@ -400,6 +431,83 @@ export async function buildApp(deps: Deps): Promise<FastifyInstance> {
   if (payments.name === 'sandbox') {
     await app.register(sandboxRoutes, { db, frontendUrl: config.frontendUrl, onActivated: () => stories.kick() })
   }
+
+  // The visitor's own frames and the gifts they gave, by owner key. The gift
+  // link of a wrapped gift is only ever shown to its giver.
+  app.get('/me/frames', async (req, reply) => {
+    reply.header('cache-control', 'private, no-store')
+    const owner = await ownerOf(req)
+    if (!owner) return reply.code(401).send({ error: 'owner_key_required' })
+    const { rows } = await db.query<FrameRow & { gifted_by: string | null; owner_id: string | null; gift_token: string | null }>(
+      `select ${FRAME_COLUMNS}, owner_id, gifted_by, gift_token from frames
+       where status = 'active' and (owner_id = $1 or gifted_by = $1) order by number`, [owner],
+    )
+    return {
+      frames: rows.filter((r) => r.owner_id === owner).map(toFrame),
+      gifts: rows.filter((r) => r.gifted_by === owner).map((r) => ({
+        ...toFrame(r),
+        giftToken: r.gift_state === 'wrapped' ? r.gift_token : null,
+      })),
+    }
+  })
+
+  const tokenParams = { type: 'object', properties: { token: { type: 'string', pattern: GIFT_TOKEN } } }
+
+  // What the gift link opens: the paid spot, wrapped or already unwrapped.
+  app.get<{ Params: { token: string } }>('/gifts/:token', { schema: { params: tokenParams } }, async (req, reply) => {
+    reply.header('cache-control', 'private, no-store')
+    const { rows } = await db.query<FrameRow>(
+      `select ${FRAME_COLUMNS} from frames where gift_token = $1 and status = 'active'`, [req.params.token],
+    )
+    if (!rows[0]) return reply.code(404).send({ error: 'gift_not_found' })
+    return toFrame(rows[0])
+  })
+
+  interface UnwrapBody { name: string; note?: string; photoKey?: string; captchaToken?: string }
+
+  // The recipient names their frame: once, like any frame, it never changes after.
+  app.post<{ Params: { token: string }; Body: UnwrapBody }>('/gifts/:token/unwrap', {
+    schema: {
+      params: tokenParams,
+      body: {
+        type: 'object',
+        required: ['name'],
+        additionalProperties: false,
+        properties: {
+          name: { type: 'string', minLength: 1, maxLength: NAME_MAX },
+          note: { type: 'string', maxLength: NOTE_MAX },
+          photoKey: { type: 'string', pattern: '^[A-Za-z0-9_-]{8,40}$' },
+          captchaToken: { type: 'string', maxLength: 4096 },
+        },
+      },
+    },
+  }, async (req, reply) => {
+    const b = req.body
+    const name = b.name.trim()
+    const note = (b.note ?? '').trim()
+    if (!name) return reply.code(422).send({ error: 'name_required' })
+    if (containsLink(name) || containsLink(note)) return reply.code(422).send({ error: 'links_not_allowed' })
+    if (!(await photoExists(b.photoKey))) return reply.code(422).send({ error: 'unknown_photo' })
+    if (!(await captcha.verify(b.captchaToken, req.ip))) return reply.code(403).send({ error: 'captcha_failed' })
+    const owner = await ownerOf(req)
+    const country = await countryOf(req.headers, req.ip)
+    let id: string
+    try {
+      const { rows } = await db.query<{ id: string }>(
+        'select unwrap_gift($1, $2, $3, $4, $5, $6) as id',
+        [req.params.token, name, note, b.photoKey ?? null, owner, country],
+      )
+      id = rows[0]!.id
+    } catch (err) {
+      const e = err as { code?: string; message?: string }
+      if (e.code === 'P0001' && e.message === 'gift_unwrapped') return reply.code(409).send({ error: 'gift_unwrapped' })
+      if (e.code === 'P0001' && e.message === 'gift_not_found') return reply.code(404).send({ error: 'gift_not_found' })
+      throw err
+    }
+    stories.kick()
+    const { rows } = await db.query<FrameRow>(`select ${FRAME_COLUMNS} from frames where id = $1`, [id])
+    return { ...toFrame(rows[0]!), storyUrl: `${config.publicUrl}/frames/${id}/story.jpg` }
+  })
 
   app.post<{ Params: { id: number }; Body: { reason?: string } }>('/frames/:id/reports', {
     schema: {

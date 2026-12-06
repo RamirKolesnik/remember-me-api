@@ -57,7 +57,7 @@ export async function sandboxRoutes(app: FastifyInstance, opts: { db: pg.Pool; f
 <div class="price">${formatUsd(f.price_cents)}</div>
 <dl>
 <dt>Frame</dt><dd>Cell (${f.x}, ${f.y})</dd>
-<dt>Name</dt><dd>${esc(f.name)}</dd>
+<dt>Name</dt><dd>${f.name ? esc(f.name) : 'A gift — the recipient names it'}</dd>
 <dt>Hold ends</dt><dd>in ~${minutes} min</dd>
 </dl>
 <form method="post" action="/sandbox/checkout/${f.id}/pay"><button class="pay" type="submit">Pay ${formatUsd(f.price_cents)} (test)</button></form>

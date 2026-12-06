@@ -49,7 +49,7 @@ export function createStories(opts: { db: pg.Pool; siteLabel: string; log: Logge
     const { rows } = await db.query<StoryRow>(
       `select f.id, f.number, f.x, f.y, f.size, f.zone, f.name, p.data as photo
        from frames f left join photos p on p.id = f.photo_key
-       where f.id = $1 and f.status = 'active'`, [id],
+       where f.id = $1 and f.status = 'active' and f.gift_state is distinct from 'wrapped'`, [id],
     )
     const r = rows[0]
     if (!r) return null
@@ -85,6 +85,7 @@ export function createStories(opts: { db: pg.Pool; siteLabel: string; log: Logge
         const { rows } = await db.query<{ id: string }>(
           `select f.id from frames f
            where f.status = 'active' and f.payment_ref is not null
+             and f.gift_state is distinct from 'wrapped'
              and not exists (select 1 from frame_stories s where s.frame_id = f.id)
            order by f.number limit 10`,
         )
@@ -105,11 +106,12 @@ export function createStories(opts: { db: pg.Pool; siteLabel: string; log: Logge
 
   return {
     async get(id) {
-      const { rows } = await db.query<{ mime: string; data: Buffer; status: string }>(
-        `select s.mime, s.data, f.status from frames f left join frame_stories s on s.frame_id = f.id where f.id = $1`, [id],
+      const { rows } = await db.query<{ mime: string; data: Buffer; status: string; gift_state: string | null }>(
+        `select s.mime, s.data, f.status, f.gift_state from frames f left join frame_stories s on s.frame_id = f.id where f.id = $1`, [id],
       )
       const r = rows[0]
-      if (!r || r.status !== 'active') return null
+      // A wrapped gift has no card until its recipient names it.
+      if (!r || r.status !== 'active' || r.gift_state === 'wrapped') return null
       if (r.data) return { mime: r.mime, data: r.data }
       if (!inflight.has(id) && inflight.size >= maxConcurrent) throw new Error('story_busy')
       const data = await renderOnce(id)
