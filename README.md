@@ -60,4 +60,4 @@ TEST_DATABASE_URL=postgres://postgres@localhost:5432/postgres npm test
 
 CI (`.github/workflows/ci.yml`) typechecks, runs the tests against Postgres, boots the server and builds the Docker image.
 
-Render redeploys the test API by itself after every push to `main` whose CI checks pass (`autoDeployTrigger: checksPass` in `render.yaml`, Auto-Deploy “After CI Checks Pass” in the service settings). No secret is needed.
+Render redeploys the test API by itself after every push to `main` whose CI checks pass (`autoDeployTrigger: checksPass` in `render.yaml`, Auto-Deploy “After CI Checks Pass” in the service settings). No secret is needed, but the Render GitHub app must have access to this repository (GitHub → Settings → Applications → Render): without it Render never hears about new commits.
