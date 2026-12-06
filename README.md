@@ -24,6 +24,10 @@ Backend of remember.me: frames on a 1000×1000 wall, holds while a buyer pays, p
 | GET | `/frames/by-number/:number` | the same, found by the number on its story card (`#4812` → `4812`) |
 | GET | `/frames/:id/story.jpg` | the frame's 9:16 story card (1080×1920 JPEG) |
 | POST | `/frames/:id/reports` | report a frame |
+| GET | `/frames/:id/profile` | the public profile the frame's card links to (`handle`, `name`, `frames`, `giftsGiven`), or 404 `no_profile` |
+| GET | `/profiles/:handle` | a public profile: name, bio, photo, the frames it shows (with `beatAt`) and the days of gifts given |
+| GET | `/handles/:handle` | is a handle free (`available`, `error`: `handle_taken`, `handle_reserved`, …) |
+| GET/PUT/DELETE | `/me/profile` | the owner key's own profile: read, create or change (`handle`, `name`, `bio`, `photoFrameId`, `hiddenFrameIds`), take down |
 
 Not wired yet: photo upload and moderation, the captcha provider, the payment provider. Until a payment provider is configured, `POST /reservations` answers `503 payments_unavailable`.
 
