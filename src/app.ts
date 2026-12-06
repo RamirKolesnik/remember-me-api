@@ -176,6 +176,31 @@ export async function buildApp(deps: Deps): Promise<FastifyInstance> {
     return hit.body
   })
 
+  // Gifts unwrapped since a moment (ms since epoch): open walls poll this so a
+  // gift box turns into its recipient's frame without a reload. Answers with
+  // the server's clock, to pass back as the next `since`.
+  app.get<{ Querystring: { since: number } }>('/wall/unwrapped', {
+    schema: {
+      querystring: {
+        type: 'object',
+        required: ['since'],
+        properties: { since: { type: 'integer', minimum: 0 } },
+      },
+    },
+  }, async (req, reply) => {
+    const now = Date.now()
+    // Never further back than a day: a wall open that long reloads anyway.
+    const since = Math.max(req.query.since, now - 86_400_000)
+    const { rows } = await db.query<FrameRow>(
+      `select ${FRAME_COLUMNS} from frames
+       where gift_state = 'unwrapped' and status = 'active' and unwrapped_at > to_timestamp($1 / 1000.0)
+       order by unwrapped_at limit 200`,
+      [since],
+    )
+    reply.header('cache-control', 'no-store')
+    return { now, frames: rows.map(toFrame) }
+  })
+
   // Where buyers come from: live frames per country, most first. Countries
   // change slowly, so one answer is shared for half a minute.
   let countriesCache: { at: number; body: Promise<ReturnType<typeof rankCountries>> } | null = null
