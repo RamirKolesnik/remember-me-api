@@ -128,6 +128,9 @@ jobs:
             -d "{\"name\":\"Gift Getter\",\"note\":\"thanks\",\"photoKey\":\"$key\"}" | grep -q '"gift":"unwrapped"'
           curl -sf "localhost:8081/frames/$gid" | grep -q '"name":"Gift Getter"'
           curl -sf "localhost:8081/frames/$gid" | grep -q '"country":"BR"'
+          # Open walls learn about the unwrapped gift
+          curl -sf "localhost:8081/wall/unwrapped?since=$(( $(date +%s) * 1000 - 60000 ))" | grep -q "\"id\":$gid,"
+          curl -sf "localhost:8081/wall/unwrapped?since=$(( $(date +%s) * 1000 + 60000 ))" | grep -q '"frames":\[\]'
           test "$(curl -s -o /dev/null -w '%{http_code}' -X POST "localhost:8081/gifts/$tok/unwrap" -H 'content-type: application/json' -d '{"name":"Twice"}')" = "409"
           curl -sf localhost:8081/me/frames -H "x-owner-key: $getter" | grep -q "\"frames\":\[{\"id\":$gid,"
           # An opened gift leaves the giver's list: it's the recipient's now
