@@ -130,7 +130,8 @@ jobs:
           curl -sf "localhost:8081/frames/$gid" | grep -q '"country":"BR"'
           test "$(curl -s -o /dev/null -w '%{http_code}' -X POST "localhost:8081/gifts/$tok/unwrap" -H 'content-type: application/json' -d '{"name":"Twice"}')" = "409"
           curl -sf localhost:8081/me/frames -H "x-owner-key: $getter" | grep -q "\"frames\":\[{\"id\":$gid,"
-          curl -sf localhost:8081/me/frames -H "x-owner-key: $giver" | grep -q '"giftToken":null'
+          # An opened gift leaves the giver's list: it's the recipient's now
+          curl -sf localhost:8081/me/frames -H "x-owner-key: $giver" | grep -q '"gifts":\[\]'
           curl -sf "localhost:8081/frames/$gid/story.jpg" -o gift.jpg
           test "$(head -c 3 gift.jpg | od -An -tx1 | tr -d ' ')" = "ffd8ff"
           # Cancel frees the spot
