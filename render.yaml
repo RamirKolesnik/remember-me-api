@@ -6,6 +6,8 @@ services:
     runtime: node
     plan: free
     branch: main
+    # Render deploys every commit on main once GitHub checks (CI) are green.
+    autoDeployTrigger: checksPass
     buildCommand: npm install --omit=dev
     startCommand: node src/server.ts
     healthCheckPath: /health
