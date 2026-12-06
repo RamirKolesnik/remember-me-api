@@ -151,6 +151,44 @@ test('a story card goes away with its frame', { skip }, () => {
   assert.equal(sql(`select count(*) from frame_stories where frame_id = ${id}`), '0')
 })
 
+const key = (c: string) => `'\\x${c.repeat(64)}'::bytea`
+
+test('an owner key is stored once, by its hash', { skip }, () => {
+  const a = sql(`select owner_of(${key('a')})`)
+  assert.equal(sql(`select owner_of(${key('a')})`), a)
+  assert.notEqual(sql(`select owner_of(${key('b')})`), a)
+  assert.match(sqlError(`select owner_of('\\x00'::bytea)`), /check/)
+})
+
+const token = (c: string) => c.repeat(32)
+
+test('a frame bought with a key belongs to it', { skip }, () => {
+  const owner = sql(`select owner_of(${key('a')})`)
+  const id = sql(`select reserve_frame(640, 640, 1, 2, 299, 'Mine', '', null, 'o1', 15, ${owner})`)
+  assert.equal(sql(`select owner_id = ${owner} and gifted_by is null and gift_state is null from frames where id = ${id}`), 't')
+})
+
+test('a gift is held wrapped, gets its number when paid and unwraps once', { skip }, () => {
+  const giver = sql(`select owner_of(${key('c')})`)
+  const getter = sql(`select owner_of(${key('d')})`)
+  // Whatever name came with it, a gift is held nameless.
+  const id = sql(`select reserve_frame(642, 640, 1, 2, 299, 'Ignored', 'x', null, 'g1', 15, ${giver}, '${token('g')}')`)
+  assert.equal(sql(`select name = '' and owner_id is null and gifted_by = ${giver}, gift_state from frames where id = ${id}`), 't|wrapped')
+  // Not paid yet: nothing to unwrap.
+  assert.match(sqlError(`select unwrap_gift('${token('g')}', 'Ann', 'hi', null, ${getter}, 'DE')`), /gift_not_found/)
+  sql(`select activate_frame(${id}, 'pay_gift')`)
+  assert.match(sql(`select number from frames where id = ${id}`), /^\d+$/, 'the number comes with the payment')
+  assert.equal(sql(`select unwrap_gift('${token('g')}', 'Ann', 'hi', null, ${getter}, 'DE')`), id)
+  assert.equal(sql(`select name, owner_id = ${getter}, gifted_by = ${giver}, country, gift_state from frames where id = ${id}`), `Ann|t|t|DE|unwrapped`)
+  assert.match(sqlError(`select unwrap_gift('${token('g')}', 'Bob', '', null, null, null)`), /gift_unwrapped/)
+  assert.match(sqlError(`select unwrap_gift('${token('z')}', 'Bob', '', null, null, null)`), /gift_not_found/)
+})
+
+test('only a wrapped gift may have no name', { skip }, () => {
+  assert.match(sqlError(`select reserve_frame(644, 640, 1, 2, 299, '', '', null, 'n0', 15)`), /frames_name/)
+  assert.match(sqlError(`update frames set gift_state = null where gift_token is not null`), /frames_gift/)
+})
+
 // wallNow() through psql: parameters inlined, rows as JSON.
 const viaPsql: Queryable = {
   async query<R>(text: string, values: unknown[] = []) {

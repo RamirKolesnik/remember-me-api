@@ -108,6 +108,31 @@ jobs:
           curl -sf localhost:8081/wall/pricing | grep -q "\"first\":$num"
           after=$(curl -sf localhost:8081/wall/stats | node -pe 'JSON.parse(require("fs").readFileSync(0)).frames')
           test "$after" -eq $((before + 1))
+          # A gift: held and paid with the giver's key, wrapped until its link is used
+          giver=11111111-1111-4111-8111-111111111111
+          getter=22222222-2222-4222-8222-222222222222
+          test "$(curl -s -o /dev/null -w '%{http_code}' localhost:8081/me/frames)" = "401"
+          gres=$(curl -sf -X POST localhost:8081/reservations -H 'content-type: application/json' -H "x-owner-key: $giver" -H 'cf-ipcountry: UZ' -d '{"x":430,"y":430,"gift":true}')
+          gid=$(echo "$gres" | node -pe 'JSON.parse(require("fs").readFileSync(0)).id')
+          tok=$(echo "$gres" | node -pe 'JSON.parse(require("fs").readFileSync(0)).giftToken')
+          test "$(curl -s -o /dev/null -w '%{http_code}' "localhost:8081/gifts/$tok")" = "404"  # not paid yet
+          curl -sf "localhost:8081/sandbox/checkout/$gid" | grep -q 'A gift'
+          curl -s -o /dev/null -X POST "localhost:8081/sandbox/checkout/$gid/pay" -H 'content-type: application/x-www-form-urlencoded'
+          curl -sf "localhost:8081/frames/$gid" | grep -q '"name":"","note":"","photoUrl":null,"country":null'
+          curl -sf "localhost:8081/frames/$gid" | grep -q '"gift":"wrapped"'
+          curl -sf "localhost:8081/frames/$gid" | grep -q '"number":[0-9]'
+          test "$(curl -s -o /dev/null -w '%{http_code}' "localhost:8081/frames/$gid/story.jpg")" = "404"
+          curl -sf localhost:8081/me/frames -H "x-owner-key: $giver" | grep -q "\"giftToken\":\"$tok\""
+          curl -sf "localhost:8081/gifts/$tok" | grep -q '"gift":"wrapped"'
+          curl -sf -X POST "localhost:8081/gifts/$tok/unwrap" -H 'content-type: application/json' -H "x-owner-key: $getter" -H 'cf-ipcountry: BR' \
+            -d "{\"name\":\"Gift Getter\",\"note\":\"thanks\",\"photoKey\":\"$key\"}" | grep -q '"gift":"unwrapped"'
+          curl -sf "localhost:8081/frames/$gid" | grep -q '"name":"Gift Getter"'
+          curl -sf "localhost:8081/frames/$gid" | grep -q '"country":"BR"'
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST "localhost:8081/gifts/$tok/unwrap" -H 'content-type: application/json' -d '{"name":"Twice"}')" = "409"
+          curl -sf localhost:8081/me/frames -H "x-owner-key: $getter" | grep -q "\"frames\":\[{\"id\":$gid,"
+          curl -sf localhost:8081/me/frames -H "x-owner-key: $giver" | grep -q '"giftToken":null'
+          curl -sf "localhost:8081/frames/$gid/story.jpg" -o gift.jpg
+          test "$(head -c 3 gift.jpg | od -An -tx1 | tr -d ' ')" = "ffd8ff"
           # Cancel frees the spot
           res2=$(curl -sf -X POST localhost:8081/reservations -H 'content-type: application/json' -d '{"x":420,"y":420,"size":1,"name":"Quitter"}')
           id2=$(echo "$res2" | node -pe 'JSON.parse(require("fs").readFileSync(0)).id')
