@@ -137,6 +137,27 @@ jobs:
           curl -sf localhost:8081/me/frames -H "x-owner-key: $giver" | grep -q '"gifts":\[\]'
           curl -sf "localhost:8081/frames/$gid/story.jpg" -o gift.jpg
           test "$(head -c 3 gift.jpg | od -An -tx1 | tr -d ' ')" = "ffd8ff"
+          # Public profiles: opt-in, by owner key
+          test "$(curl -s -o /dev/null -w '%{http_code}' "localhost:8081/frames/$gid/profile")" = "404"
+          test "$(curl -s -o /dev/null -w '%{http_code}' localhost:8081/me/profile)" = "401"
+          curl -sf localhost:8081/me/profile -H "x-owner-key: $getter" | grep -q '"profile":null'
+          # The giver owns no frame now (the gift is the recipient's): no profile without frames
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X PUT localhost:8081/me/profile -H 'content-type: application/json' -H "x-owner-key: $giver" -d '{"handle":"giver","name":"Giver"}')" = "422"
+          curl -sf localhost:8081/handles/admin | grep -q '"error":"handle_reserved"'
+          curl -sf localhost:8081/handles/getter | grep -q '"available":true'
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X PUT localhost:8081/me/profile -H 'content-type: application/json' -H "x-owner-key: $getter" -d '{"handle":"getter","name":"G","bio":"see getter.com"}')" = "422"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X PUT localhost:8081/me/profile -H 'content-type: application/json' -H "x-owner-key: $getter" -d "{\"handle\":\"getter\",\"name\":\"G\",\"hiddenFrameIds\":[$gid]}")" = "422"
+          curl -sf -X PUT localhost:8081/me/profile -H 'content-type: application/json' -H "x-owner-key: $getter" \
+            -d '{"handle":"@Getter","name":"Gift Getter","bio":"hi @ci"}' | grep -q '"handle":"getter"'
+          curl -sf localhost:8081/profiles/getter | grep -q "\"frames\":\[{\"id\":$gid,"
+          curl -sf localhost:8081/profiles/@GETTER | grep -q '"bio":"hi @ci"'
+          curl -sf "localhost:8081/frames/$gid/profile" | grep -q '"handle":"getter","name":"Gift Getter","frames":1,"giftsGiven":0'
+          curl -sf localhost:8081/handles/getter | grep -q '"error":"handle_taken"'
+          curl -sf localhost:8081/handles/getter -H "x-owner-key: $getter" | grep -q '"available":true'
+          test "$(curl -s -o /dev/null -w '%{http_code}' localhost:8081/profiles/nobody_here)" = "404"
+          curl -s -o /dev/null -X OPTIONS localhost:8081/me/profile -H 'origin: http://localhost:3000' -H 'access-control-request-method: PUT' -D - | grep -qi 'access-control-allow-methods:.*PUT'
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X DELETE localhost:8081/me/profile -H "x-owner-key: $getter")" = "204"
+          test "$(curl -s -o /dev/null -w '%{http_code}' "localhost:8081/frames/$gid/profile")" = "404"
           # Cancel frees the spot
           res2=$(curl -sf -X POST localhost:8081/reservations -H 'content-type: application/json' -d '{"x":420,"y":420,"size":1,"name":"Quitter"}')
           id2=$(echo "$res2" | node -pe 'JSON.parse(require("fs").readFileSync(0)).id')

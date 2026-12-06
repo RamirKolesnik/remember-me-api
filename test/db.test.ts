@@ -189,6 +189,22 @@ test('only a wrapped gift may have no name', { skip }, () => {
   assert.match(sqlError(`update frames set gift_state = null where gift_token is not null`), /frames_gift/)
 })
 
+test('an owner has at most one profile, and a handle one owner', { skip }, () => {
+  const a = sql(`select owner_of(${key('e')})`)
+  const b = sql(`select owner_of(${key('f')})`)
+  sql(`insert into profiles (owner_id, handle, name) values (${a}, 'aziza', 'Aziza')`)
+  assert.match(sqlError(`insert into profiles (owner_id, handle, name) values (${a}, 'other', 'Again')`), /profiles_pkey/)
+  assert.match(sqlError(`insert into profiles (owner_id, handle, name) values (${b}, 'aziza', 'Copy')`), /profiles_handle_key/)
+  assert.match(sqlError(`insert into profiles (owner_id, handle, name) values (${b}, 'Aziza', 'Caps')`), /profiles_handle/)
+  assert.match(sqlError(`insert into profiles (owner_id, handle, name) values (${b}, 'bee', '')`), /profiles_name/)
+  assert.match(sqlError(`insert into profiles (owner_id, handle, name, bio) values (${b}, 'bee', 'B', '${'x'.repeat(161)}')`), /profiles_bio/)
+  // Its picture's frame may go; the profile stays.
+  const f = sql(`select reserve_frame(646, 640, 1, 2, 299, 'Face', '', null, 'pf', 15, ${a})`)
+  sql(`update profiles set photo_frame = ${f} where owner_id = ${a}`)
+  sql(`delete from frames where id = ${f}`)
+  assert.equal(sql(`select photo_frame is null from profiles where owner_id = ${a}`), 't')
+})
+
 // wallNow() through psql: parameters inlined, rows as JSON.
 const viaPsql: Queryable = {
   async query<R>(text: string, values: unknown[] = []) {
