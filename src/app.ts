@@ -14,7 +14,7 @@ import { rankCountries } from './domain/country.ts'
 import { countryOf } from './geo.ts'
 import { BIO_MAX, handleError, normalizeHandle, PROFILE_NAME_MAX } from './domain/profile.ts'
 import {
-  containsLink, FRAME_SIZE, NAME_MAX, NOTE_MAX, NOTHING_SOLD, placementError, pricing, WALL_SIZE, zoneOfCell,
+  containsLink, FRAME_SIZE, HEART_CELLS, NAME_MAX, NOTE_MAX, NOTHING_SOLD, placementError, pricing, WALL_SIZE, zoneOfCell,
   zonePrice, type Sold, type ZoneId,
 } from './domain/wall.ts'
 
@@ -117,7 +117,10 @@ export async function buildApp(deps: Deps): Promise<FastifyInstance> {
 
   app.get('/wall/stats', async () => {
     const { rows } = await db.query<{ frames: string; cells: string }>(
-      `select count(*) as frames, coalesce(sum(size * size), 0) as cells from frames where status = 'active'`,
+      // The heart's frame holds only the cells of its drawing, not its whole box.
+      `select count(*) as frames, coalesce(sum(case when zone = 0 then $1 else size * size end), 0) as cells
+       from frames where status = 'active'`,
+      [HEART_CELLS],
     )
     const frames = Number(rows[0]?.frames ?? 0), cells = Number(rows[0]?.cells ?? 0)
     return { frames, cellsTaken: cells, cellsLeft: WALL_SIZE * WALL_SIZE - cells }
