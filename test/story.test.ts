@@ -15,12 +15,12 @@ test('caption carries the frame number', () => {
 
 test('meta line names the cell', () => {
   assert.equal(storyMeta(base), 'Cell (512, 488)')
-  assert.equal(storyMeta({ x: 495, y: 495, size: 12, zone: 0 }), 'The center of the wall · 12×12 · one of one')
+  assert.equal(storyMeta({ x: 488, y: 483, size: 35, zone: 0 }), 'The center of the wall · 25×35 · one of one')
 })
 
 test('tag pills: the zone in its colour, then the tags', () => {
   assert.deepEqual(storyTags(base), [{ label: 'Chambers', color: ZONE_COLOR[1] }])
-  const tags = tagsOf({ number: 777, x: 494, y: 500, size: 1 }, null)
+  const tags = tagsOf({ number: 777, x: 486, y: 500, size: 1 }, null)
   assert.deepEqual(storyTags({ zone: 1, tags }).map((p) => p.label), ['Chambers', 'Founder', 'Lucky number', 'Heart neighbour'])
   assert.deepEqual(storyTags({ zone: 0, tags: [] }), [])
 })
@@ -38,7 +38,7 @@ test('site label drops the scheme and trailing slash', () => {
 
 test('renders a 1080×1920 JPEG, with and without a photo', async () => {
   const photo = await sharp({ create: { width: 512, height: 512, channels: 3, background: '#7a9' } }).jpeg().toBuffer()
-  for (const f of [base, { ...base, photo }, { ...base, zone: 0, x: 495, y: 495, size: 12 }]) {
+  for (const f of [base, { ...base, photo }, { ...base, zone: 0, x: 488, y: 483, size: 35 }]) {
     const img = await renderStory(f)
     const meta = await sharp(img).metadata()
     assert.equal(meta.format, 'jpeg')
@@ -50,7 +50,7 @@ test('renders a 1080×1920 JPEG, with and without a photo', async () => {
 test('the heart has its own template', async () => {
   const means = async (buf: Buffer) => (await sharp(buf).stats()).channels.map((c) => c.mean)
   const [plainRed, plainGreen] = await means(await renderStory(base))
-  const [heartRed] = await means(await renderStory({ ...base, zone: 0, x: 495, y: 495, size: 12 }))
+  const [heartRed] = await means(await renderStory({ ...base, zone: 0, x: 488, y: 483, size: 35 }))
   // Both cards are the dark living wall; the heart's glows red.
   assert.ok(plainGreen! < 80, `dark card, mean green ${plainGreen}`)
   assert.ok(heartRed! > plainRed! + 3, `the heart glows red: ${heartRed} vs ${plainRed}`)
@@ -65,7 +65,7 @@ test('a broken photo falls back to initials, and long names still fit', async ()
 })
 
 test('a long name and every tag still fit', async () => {
-  const tags = [...tagsOf({ number: 1, x: 494, y: 500, size: 1 }, {
+  const tags = [...tagsOf({ number: 1, x: 486, y: 500, size: 1 }, {
     firstWaveLast: null,
     zones: { 1: { first: 1, last: 1 }, 2: { first: null, last: null }, 3: { first: null, last: null }, 4: { first: null, last: null } },
   })]

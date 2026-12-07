@@ -1,7 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  CELL_PX, containsLink, formatUsd, HEART, HEART_PRICE_FROM, isFounder, isHeart, isHeartCell, isOpenCell, NOTHING_SOLD,
+  CELL_PX, cellsOf, cellsToHeart, containsLink, formatUsd, HEART, HEART_ART, HEART_CELLS, HEART_COLORS, HEART_GLOW_CELLS,
+  HEART_PRICE_FROM, isFounder, isHeart, isHeartArea, isHeartCell, isHeartGlow, isOpenCell, NOTHING_SOLD,
   overlapsHeart, placementError, WALL_SIZE, priceOf, pricing, zoneOfCell, zoneOfFrame, zonePrice, ZONES,
 } from '../src/domain/wall.ts'
 
@@ -20,7 +21,7 @@ test('zones are nested squares around the center', () => {
 
 test('a cell is 80 px and the heart block sits in the dearest zone', () => {
   assert.equal(CELL_PX, 80)
-  assert.equal(zoneOfFrame(495, 495, 12).id, 1)
+  assert.equal(zoneOfFrame(HEART.x, HEART.y, HEART.size).id, 1)
   assert.equal(zoneOfFrame(449, 500, 3).id, 1)
 })
 
@@ -31,23 +32,49 @@ test('prices print the way buyers read them', () => {
   assert.equal(formatUsd(1_000_000), '$10,000')
 })
 
-test('the heart is a 12x12 block at the center, not for sale on the site', () => {
-  assert.deepEqual(HEART, { x: 495, y: 495, size: 12 })
-  // Centered: as many cells on each side of it.
+test('the heart is drawn in cells at the center, not for sale on the site', () => {
+  // The drawing: 35 rows of 25 cells, every character a known colour or empty.
+  assert.equal(HEART_ART.length, HEART.h)
+  for (const row of HEART_ART) {
+    assert.equal(row.length, HEART.w)
+    for (const ch of row) assert.ok(ch === '.' || HEART_COLORS[ch], `unknown pixel ${ch}`)
+  }
+  assert.deepEqual({ x: HEART.x, y: HEART.y, w: HEART.w, h: HEART.h, size: HEART.size }, { x: 488, y: 483, w: 25, h: 35, size: 35 })
+  // Centered on the wall to half a cell (an odd width can't do better).
   assert.equal(WALL_SIZE, 1002)
-  assert.equal(HEART.x, WALL_SIZE - (HEART.x + HEART.size))
+  assert.ok(Math.abs(HEART.cx - WALL_SIZE / 2) <= 0.5 && Math.abs(HEART.cy - WALL_SIZE / 2) <= 0.5)
   assert.equal(HEART_PRICE_FROM, 10_000)
-  assert.ok(isHeart(495, 495, 12))
-  assert.ok(!isHeart(500, 500, 1))
-  for (const [x, y] of [[495, 495], [506, 506], [495, 506], [500, 499]]) {
+  assert.equal(HEART_CELLS, 695)
+  assert.equal(HEART_GLOW_CELLS, 126)
+  assert.ok(isHeart(HEART.x, HEART.y, HEART.size))
+  assert.ok(!isHeart(500, 500, 1) && !isHeart(495, 495, 12))
+  // The heart frame holds exactly the drawing.
+  const cells = cellsOf(HEART)
+  assert.equal(cells.length, HEART_CELLS)
+  assert.ok(cells.every((c) => isHeartCell(c.x, c.y)))
+  assert.equal(cellsOf({ x: 10, y: 20, size: 1 }).length, 1)
+  // The middle of the wall is heart; the box's empty corner is not, but its glow is close.
+  assert.ok(isHeartCell(500, 500) && isHeartCell(501, 501))
+  assert.ok(!isHeartCell(HEART.x, HEART.y) && !isHeartArea(HEART.x, HEART.y))
+  for (const [x, y] of [[500, 500], [488, 500], [500, 483], [512, 505]]) {
     assert.ok(isHeartCell(x!, y!), `${x},${y} is in the heart`)
     assert.equal(placementError(x!, y!), 'heart_not_for_sale')
   }
-  assert.equal(placementError(494, 494), null)
-  assert.equal(placementError(507, 495), null)
-  assert.equal(placementError(494, 507), null)
-  assert.ok(overlapsHeart(493, 493, 3) && !overlapsHeart(492, 492, 3))
-  assert.ok(!isHeartCell(494, 500) && !isHeartCell(507, 500))
+  // One ring of glow around the drawing: not for sale either.
+  assert.ok(isHeartGlow(487, 500) && isHeartGlow(500, 482) && isHeartGlow(513, 505))
+  assert.equal(placementError(487, 500), 'heart_not_for_sale')
+  assert.equal(placementError(486, 500), null)
+  assert.equal(placementError(500, 481), null)
+  assert.equal(placementError(514, 505), null)
+  assert.equal(placementError(HEART.x, HEART.y), null) // the box's empty corner is on sale
+  assert.ok(overlapsHeart(485, 499, 3) && !overlapsHeart(484, 499, 2))
+})
+
+test('cells to the heart count from its glow', () => {
+  assert.equal(cellsToHeart(486, 500), 0)
+  assert.equal(cellsToHeart(480, 500), 6)
+  assert.equal(cellsToHeart(500, 470), 11)
+  assert.equal(cellsToHeart(500, 500), 0)
 })
 
 test('bounds', () => {
@@ -66,11 +93,11 @@ test('links are caught, handles are not', () => {
   }
 })
 
-test('zones hold the whole wall, minus the heart', () => {
-  // Still over a million frames around the bigger heart.
-  assert.equal(ZONES.reduce((s, z) => s + z.capacity, 0), 1002 * 1002 - 144)
-  assert.equal(ZONES.reduce((s, z) => s + z.capacity, 0), 1_003_860)
-  assert.deepEqual(ZONES.map((z) => z.capacity), [9_856, 80_000, 270_000, 644_004])
+test('zones hold the whole wall, minus the heart and its glow', () => {
+  // Still over a million frames around the heart.
+  assert.equal(ZONES.reduce((s, z) => s + z.capacity, 0), 1002 * 1002 - HEART_CELLS - HEART_GLOW_CELLS)
+  assert.equal(ZONES.reduce((s, z) => s + z.capacity, 0), 1_003_183)
+  assert.deepEqual(ZONES.map((z) => z.capacity), [9_179, 80_000, 270_000, 644_004])
 })
 
 test('launch: only the center is open, at the first step', () => {
@@ -79,7 +106,7 @@ test('launch: only the center is open, at the first step', () => {
   assert.deepEqual(p.zones.map((z) => z.open), [true, true, false, false])
   assert.deepEqual(p.zones.map((z) => z.priceCents), [2900, 299, 199, 149])
   assert.equal(p.zones[0]!.nextPriceCents, 3900)
-  assert.equal(p.zones[0]!.leftAtPrice, 1972) // a fifth of 9,856, rounded up
+  assert.equal(p.zones[0]!.leftAtPrice, 1836) // a fifth of 9,179, rounded up
   assert.equal(p.foundersLeft, 1000)
   assert.equal(priceOf(500, 470, p), 2900)
   assert.equal(priceOf(400, 400, p), 299)
@@ -100,13 +127,13 @@ test('the price steps up each fifth of a zone', () => {
 })
 
 test('waves open from the center out, at half sold', () => {
-  const w1 = Math.ceil((9_856 + 80_000) / 2)
-  assert.equal(pricing({ 1: 9_856, 2: w1 - 9_856 - 1, 3: 0, 4: 0 }).waves[1]!.open, false)
-  const p = pricing({ 1: 9_856, 2: w1 - 9_856, 3: 0, 4: 0 })
+  const w1 = Math.ceil((9_179 + 80_000) / 2)
+  assert.equal(pricing({ 1: 9_179, 2: w1 - 9_179 - 1, 3: 0, 4: 0 }).waves[1]!.open, false)
+  const p = pricing({ 1: 9_179, 2: w1 - 9_179, 3: 0, 4: 0 })
   assert.equal(p.waves[1]!.open, true)
   assert.equal(p.waves[2]!.open, false)
   assert.equal(p.waves[1]!.unlockAt, 135_000)
-  assert.equal(pricing({ 1: 9_856, 2: 80_000, 3: 135_000, 4: 0 }).waves[2]!.open, true)
+  assert.equal(pricing({ 1: 9_179, 2: 80_000, 3: 135_000, 4: 0 }).waves[2]!.open, true)
   // A wave never opens before the one inside it.
   assert.equal(pricing({ 1: 0, 2: 0, 3: 270_000, 4: 0 }).waves[2]!.open, false)
 })
