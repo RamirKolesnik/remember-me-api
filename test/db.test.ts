@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process'
 import { readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { wallNow, type Queryable } from '../src/milestones.ts'
-import { HEART, milestonesOf, WAVE_UNLOCK_SHARE, ZONES } from '../src/domain/wall.ts'
+import { HEART, HEART_CELLS, isHeartCell, isHeartGlow, milestonesOf, WAVE_UNLOCK_SHARE, ZONES } from '../src/domain/wall.ts'
 
 const admin = process.env.TEST_DATABASE_URL
 const skip = admin ? false : 'TEST_DATABASE_URL is not set'
@@ -69,19 +69,33 @@ test('one live hold per client', { skip }, () => {
   assert.match(sqlError(reserve(10, 10, 'a')), /hold_exists/)
 })
 
-test('no hold can touch the heart', { skip }, () => {
+test('the database and wall.ts agree on the heart and its glow, cell for cell', { skip }, () => {
+  const got = sql(`select string_agg(heart_area(x, y)::text, '' order by y, x)
+    from generate_series(${HEART.x - 3}, ${HEART.x + HEART.w + 2}) x, generate_series(${HEART.y - 3}, ${HEART.y + HEART.h + 2}) y`)
+  let want = ''
+  for (let y = HEART.y - 3; y <= HEART.y + HEART.h + 2; y++) {
+    for (let x = HEART.x - 3; x <= HEART.x + HEART.w + 2; x++) want += isHeartCell(x, y) ? '1' : isHeartGlow(x, y) ? '2' : '0'
+  }
+  assert.equal(got, want)
+  assert.equal(sql('select count(*) from heart_cells()'), String(HEART_CELLS))
+})
+
+test('no hold can touch the heart or its glow', { skip }, () => {
   assert.match(sqlError(reserve(500, 500, 'c')), /frames_off_heart/)
   assert.match(sqlError(reserve(495, 506, 'c')), /frames_off_heart/)
-  assert.match(sql(reserve(494, 494, 'c')), /^\d+$/)
+  assert.match(sqlError(reserve(487, 500, 'c')), /frames_off_heart/, 'glow')
+  assert.match(sql(reserve(486, 500, 'c')), /^\d+$/)
 })
 
 test('the heart is placed once, by hand', { skip }, () => {
   assert.match(sql(`select place_heart('Owner', 'hi', null, 12000, 'deal-1')`), /^\d+$/)
-  assert.equal(sql(`select count(*) from cells c join frames f on f.id = c.frame_id where f.zone = 0`), '144')
+  assert.equal(sql(`select count(*) from cells c join frames f on f.id = c.frame_id where f.zone = 0`), String(HEART_CELLS))
+  assert.equal(sql(`select count(*) from cells c join frames f on f.id = c.frame_id where f.zone = 0 and heart_area(c.x, c.y) <> 1`), '0')
+  assert.equal(sql(`select x || ',' || y || ',' || size from frames where zone = 0`), `${HEART.x},${HEART.y},${HEART.size}`)
   assert.equal(sql(`select number is not null from frames where zone = 0`), 't')
   assert.equal(sql(`select price_cents from frames where zone = 0`), '1200000', 'dollars in, cents stored')
   assert.match(sqlError(`select place_heart('Other', '', null, 10000, 'deal-2')`), /heart_sold/)
-  // Zone 0 is only ever the 12x12 heart.
+  // Zone 0 is only ever the drawn heart.
   assert.match(sqlError(`insert into frames (x, y, size, zone, price_cents, name, status) values (10, 10, 1, 0, 1, 'x', 'active')`), /frames_heart/)
 })
 
@@ -214,6 +228,44 @@ const viaPsql: Queryable = {
   },
 }
 
+test('frames on the new heart move to the nearest free cell of their zone', { skip }, () => {
+  const name = `${dbName}_move`
+  psql(admin!, ['-c', `create database ${name}`])
+  const u = new URL(admin!)
+  u.pathname = `/${name}`
+  const db = u.toString()
+  const q = (s: string) => psql(db, ['-c', s])
+  try {
+    const dir = join(import.meta.dirname, '..', 'db', 'migrations')
+    const files = readdirSync(dir).filter((n) => n.endsWith('.sql')).sort()
+    for (const f of files.filter((n) => n < '013')) psql(db, ['-f', join(dir, f)])
+    // Frames bought before the heart was drawn: on its cells, on its glow, right next to it, far away.
+    const put = (x: number, y: number, holder: string) => {
+      const id = q(`select reserve_frame(${x}, ${y}, 1, 1, 2900, 'Old', '', null, '${holder}', 15)`)
+      q(`select activate_frame(${id}, 'pay-${holder}')`)
+      return id
+    }
+    const onHeart = put(490, 490, 'a'), onGlow = put(487, 500, 'b'), next = put(486, 500, 'c'), far = put(400, 400, 'd')
+    q(`insert into frame_stories (frame_id, mime, data) values (${onGlow}, 'image/jpeg', '\\x00')`)
+    const numbers = q(`select string_agg(number::text, ',' order by id) from frames`)
+    for (const f of files.filter((n) => n >= '013')) psql(db, ['-f', join(dir, f)])
+
+    assert.equal(q(`select count(*) from frames where zone <> 0 and heart_area(x, y) > 0`), '0', 'nothing left on the heart')
+    assert.equal(q(`select count(*) from frames f join cells c on c.frame_id = f.id where c.x <> f.x or c.y <> f.y`), '0')
+    assert.equal(q(`select count(*) from frames where zone = 1`), '4', 'same zone')
+    assert.equal(q(`select string_agg(number::text, ',' order by id) from frames`), numbers, 'numbers kept')
+    assert.equal(q(`select x || ',' || y from frames where id = ${next}`), '486,500', 'frames clear of the heart stay')
+    assert.equal(q(`select x || ',' || y from frames where id = ${far}`), '400,400')
+    for (const [id, x0, y0] of [[onHeart, 490, 490], [onGlow, 487, 500]] as const) {
+      const [x, y] = q(`select x || ',' || y from frames where id = ${id}`).split(',').map(Number)
+      assert.ok(Math.max(Math.abs(x! - x0), Math.abs(y! - y0)) <= 6, `moved close by: ${x},${y}`)
+    }
+    assert.equal(q(`select count(*) from frame_stories where frame_id = ${onGlow}`), '0', 'its story card is drawn again')
+  } finally {
+    psql(admin!, ['-c', `drop database if exists ${name} with (force)`])
+  }
+})
+
 test('milestones from SQL match the rules in wall.ts', { skip }, async () => {
   const z1 = ZONES[0]!, z2 = ZONES[1]!
   const unlockAt = Math.ceil((z1.capacity + z2.capacity) * WAVE_UNLOCK_SHARE)
@@ -228,7 +280,7 @@ test('milestones from SQL match the rules in wall.ts', { skip }, async () => {
     `insert into frames (x, y, size, zone, price_cents, name, status, paid_at)
      select x, y, 1, ${zone}, 100, 'Bulk', 'active', now()
      from generate_series(${lo}, ${hi}) gx(x), generate_series(${lo}, ${hi}) gy(y)
-     where not (x between ${HEART.x} and ${HEART.x + HEART.size - 1} and y between ${HEART.y} and ${HEART.y + HEART.size - 1})
+     where heart_area(x, y) = 0
        ${inner ? `and not (x between ${inner.min} and ${inner.max} and y between ${inner.min} and ${inner.max})` : ''}
             order by x, y limit ${limit}`,
   )

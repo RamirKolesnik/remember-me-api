@@ -15,7 +15,7 @@ test('caption carries the frame number', () => {
 
 test('meta line names the cell', () => {
   assert.equal(storyMeta(base), 'Cell (512, 488)')
-  assert.equal(storyMeta({ x: 495, y: 495, size: 12, zone: 0 }), 'The center of the wall · 12×12 · one of one')
+  assert.equal(storyMeta({ x: 488, y: 483, size: 35, zone: 0 }), 'The center of the wall · 25×35 · one of one')
 })
 
 test('tag pills: the zone in its colour, then the tags', () => {

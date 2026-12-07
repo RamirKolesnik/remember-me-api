@@ -1,17 +1,101 @@
 // Rules of the wall. The backend keeps an identical copy and is the source of
 // truth for prices; the frontend uses this module only to show them.
 
-/**
- * 1002x1002 cells: an even side, so the 12x12 heart sits exactly in the
- * middle, and still over a million frames around it (1,003,860).
- */
+/** 1002x1002 cells: over a million frames (1,003,183) around the heart. */
 export const WALL_SIZE = 1002
+
 /**
- * The heart of the wall: a 12x12 block right at the center (cells 495..506).
+ * The heart of the wall: an anatomical heart drawn in cells, one pixel per
+ * cell, 25 cells wide and 35 tall, in the middle of the wall. One row per
+ * line, one character per cell: '.' is not the heart, 'o' its dark outline,
+ * '1' to '4' its reds from dark to light (see HEART_COLORS).
  * One buyer, sold in person rather than on the site, from HEART_PRICE_FROM.
  */
-export const HEART = { x: 495, y: 495, size: 12 } as const
+export const HEART_ART: readonly string[] = [
+  '............ooo..........',
+  '.........2ooo2oooo.......',
+  '........4o2o2o3o2oo......',
+  '....ooooo2o2o3ooo2o......',
+  '...oo222oo3oo3o22o4......',
+  '..oo2ooo2o322332o2oo.....',
+  '..o2o4112o3444333o2o.....',
+  '..o2o432o343222333o2ooo..',
+  '..o2o422o432222233ooo2oo.',
+  '..o2o42o24222oooooo44o2o.',
+  '..o2o32o3222oo3344442o2o.',
+  '..o2o22o3222o23443222o2o.',
+  '..o2o22o3222o23221ooo2oo.',
+  '.o3o2222122o2332oo2o2oo..',
+  '.o3o242212o1333o1223o2o..',
+  'o2o232221222233o22222o2o.',
+  'o3o222221333311ooo222o2o.',
+  'o3o22221234433322ooooo2o.',
+  'o2o221122443344223333o2oo',
+  'o2o1113243333444234432o2o',
+  'o2o1233233333344233442o2o',
+  'o2o1233323333332223342o2o',
+  'o2o1233332333322322332o2o',
+  'oo3o223332333323322232o2o',
+  '.o3o222333133323323231o2o',
+  '.oo2o22233333333323321o2o',
+  '..o2o12223333333223321o2o',
+  '..oo2o222233333223332o2oo',
+  '...oo1o22222333223322o2o.',
+  '....oo2o222222222322o2oo.',
+  '.....oo2oo2222222222o2o..',
+  '......oo22ooo2222222o2o..',
+  '.......ooo222ooooooo2oo..',
+  '.........oooo2222222oo...',
+  '............ooooooooo....',
+]
+
+/** Colours of the heart's pixels, by their character in HEART_ART. */
+export const HEART_COLORS: Readonly<Record<string, string>> = {
+  o: '#3A0A12', 1: '#660F13', 2: '#9B2121', 3: '#CF312A', 4: '#E5604E',
+}
+
+/**
+ * Where the heart sits: its box (cells x..x+w-1, y..y+h-1) and center. In the
+ * database the heart is one frame at (x, y) whose size is the box's longer
+ * side; its cells are only those of the drawing.
+ */
+export const HEART = { x: 488, y: 483, w: 25, h: 35, size: 35, cx: 488 + 25 / 2, cy: 483 + 35 / 2 } as const
 export const HEART_PRICE_FROM = 10_000
+
+// Around the heart: one ring of glow (not for sale, so the drawing always
+// stands clear of the photos), then one ring of heart neighbours, the closest
+// spots on sale. Worked out once from the drawing.
+const AX = HEART.x - 2, AY = HEART.y - 2, AW = HEART.w + 4, AH = HEART.h + 4
+/** 1: heart, 2: glow, 3: heart neighbour. */
+const AREA = new Uint8Array(AW * AH)
+const HEART_CELL_LIST: { x: number; y: number }[] = []
+for (let j = 0; j < HEART.h; j++) {
+  for (let i = 0; i < HEART.w; i++) {
+    if (HEART_ART[j]![i] === '.') continue
+    AREA[(j + 2) * AW + i + 2] = 1
+    HEART_CELL_LIST.push({ x: HEART.x + i, y: HEART.y + j })
+  }
+}
+for (const [inner, ring] of [[1, 2], [2, 3]] as const) {
+  for (let k = 0; k < AREA.length; k++) {
+    if (AREA[k] !== inner) continue
+    const i = k % AW, j = Math.floor(k / AW)
+    for (let dj = -1; dj <= 1; dj++) {
+      for (let di = -1; di <= 1; di++) {
+        const n = (j + dj) * AW + i + di
+        if (AREA[n] === 0) AREA[n] = ring
+      }
+    }
+  }
+}
+const areaAt = (x: number, y: number): number =>
+  x < AX || y < AY || x >= AX + AW || y >= AY + AH ? 0 : AREA[(y - AY) * AW + x - AX]!
+const countArea = (v: number) => AREA.reduce((n, a) => n + (a === v ? 1 : 0), 0)
+
+/** Cells of the drawing: what the heart's owner holds. */
+export const HEART_CELLS = HEART_CELL_LIST.length
+/** Cells of the glow around it: never on sale. */
+export const HEART_GLOW_CELLS = countArea(2)
 export const NOTE_MAX = 280
 export const NAME_MAX = 40
 /** One cell at 100% zoom. Every frame on sale is a single cell. */
@@ -29,7 +113,7 @@ export interface Zone {
   max: number
   /** The wave that opens this zone for sale (see WAVES). */
   wave: 1 | 2 | 3
-  /** Frames this zone holds: its ring of cells, minus the heart. */
+  /** Frames this zone holds: its ring of cells, minus the heart and its glow. */
   capacity: number
   /**
    * Price in US cents, step by step. The zone moves one step up each time
@@ -41,7 +125,7 @@ export interface Zone {
 // Nested squares around the center (100, 300 and 600 cells wide, then the
 // whole wall), most expensive first.
 export const ZONES: readonly Zone[] = [
-  { id: 1, min: 451, max: 550, wave: 1, capacity: 100 * 100 - 12 * 12, stepsCents: [2900, 3900, 4900, 6900, 9900] },
+  { id: 1, min: 451, max: 550, wave: 1, capacity: 100 * 100 - HEART_CELLS - HEART_GLOW_CELLS, stepsCents: [2900, 3900, 4900, 6900, 9900] },
   { id: 2, min: 351, max: 650, wave: 1, capacity: 300 * 300 - 100 * 100, stepsCents: [299, 399, 499, 699, 999] },
   { id: 3, min: 201, max: 800, wave: 2, capacity: 600 * 600 - 300 * 300, stepsCents: [199, 249, 299, 349, 399] },
   { id: 4, min: 0, max: WALL_SIZE - 1, wave: 3, capacity: WALL_SIZE * WALL_SIZE - 600 * 600, stepsCents: [149, 199, 249, 299, 349] },
@@ -147,19 +231,54 @@ export function isInsideWall(x: number, y: number, size: number = FRAME_SIZE): b
     x >= 0 && y >= 0 && x + size <= WALL_SIZE && y + size <= WALL_SIZE
 }
 
-/** Does a size x size block at (x, y) touch any cell of the heart? */
-export function overlapsHeart(x: number, y: number, size: number): boolean {
-  return x < HEART.x + HEART.size && x + size > HEART.x &&
-    y < HEART.y + HEART.size && y + size > HEART.y
-}
-
+/** A cell of the heart's drawing. */
 export function isHeartCell(x: number, y: number): boolean {
-  return overlapsHeart(x, y, 1)
+  return areaAt(x, y) === 1
 }
 
-/** The heart frame itself: exactly the 12x12 block. */
+/** A cell of the glow around the heart. */
+export function isHeartGlow(x: number, y: number): boolean {
+  return areaAt(x, y) === 2
+}
+
+/** The heart or its glow: never on sale. */
+export function isHeartArea(x: number, y: number): boolean {
+  const a = areaAt(x, y)
+  return a === 1 || a === 2
+}
+
+/** Does a size x size block at (x, y) touch the heart or its glow? */
+export function overlapsHeart(x: number, y: number, size: number): boolean {
+  if (x + size <= AX || y + size <= AY || x >= AX + AW || y >= AY + AH) return false
+  for (let i = 0; i < size; i++) for (let j = 0; j < size; j++) if (isHeartArea(x + i, y + j)) return true
+  return false
+}
+
+/** The heart frame itself: its box's corner and size. */
 export function isHeart(x: number, y: number, size: number): boolean {
   return x === HEART.x && y === HEART.y && size === HEART.size
+}
+
+/** Every cell a frame holds: the drawing for the heart, its square for the rest. */
+export function cellsOf(f: { x: number; y: number; size: number }): readonly { x: number; y: number }[] {
+  if (isHeart(f.x, f.y, f.size)) return HEART_CELL_LIST
+  const out: { x: number; y: number }[] = []
+  for (let j = 0; j < f.size; j++) for (let i = 0; i < f.size; i++) out.push({ x: f.x + i, y: f.y + j })
+  return out
+}
+
+/** Cells between a size x size block and the heart's glow (0: touching it). */
+export function cellsToHeart(x: number, y: number, size = 1): number {
+  let best = Infinity
+  for (let k = 0; k < AREA.length; k++) {
+    const a = AREA[k]
+    if (a !== 1 && a !== 2) continue
+    const hx = AX + (k % AW), hy = AY + Math.floor(k / AW)
+    const dx = Math.max(0, x - hx, hx - (x + size - 1))
+    const dy = Math.max(0, y - hy, hy - (y + size - 1))
+    best = Math.min(best, Math.max(dx, dy))
+  }
+  return Math.max(0, best - 1)
 }
 
 export type PlacementError = 'out_of_bounds' | 'heart_not_for_sale'
@@ -167,7 +286,7 @@ export type PlacementError = 'out_of_bounds' | 'heart_not_for_sale'
 /** Can a frame go on the cell (x, y)? */
 export function placementError(x: number, y: number): PlacementError | null {
   if (!isInsideWall(x, y)) return 'out_of_bounds'
-  if (isHeartCell(x, y)) return 'heart_not_for_sale'
+  if (isHeartArea(x, y)) return 'heart_not_for_sale'
   return null
 }
 
@@ -207,12 +326,11 @@ export function containsLink(text: string): boolean {
 // Founder, lucky numbers and heart neighbours follow from the frame alone;
 // first wave, first in zone and last spot need the wall's milestones.
 
-/** The 52 single cells that touch the heart, corners included. */
-export const HEART_NEIGHBOURS = (HEART.size + 2) ** 2 - HEART.size ** 2
+/** The single cells right outside the heart's glow, corners included: the closest spots on sale. */
+export const HEART_NEIGHBOURS = countArea(3)
 
 export function isHeartNeighbour(x: number, y: number, size: number): boolean {
-  return size === 1 && !isHeartCell(x, y) &&
-    x >= HEART.x - 1 && x <= HEART.x + HEART.size && y >= HEART.y - 1 && y <= HEART.y + HEART.size
+  return size === 1 && areaAt(x, y) === 3
 }
 
 export type LuckyKind = 'one' | 'repdigit' | 'round' | 'straight'

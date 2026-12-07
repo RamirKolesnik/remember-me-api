@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  HEART, HEART_NEIGHBOURS, isHeartNeighbour, luckyKind, milestonesOf, NO_MILESTONES, tagsOf, WAVE_UNLOCK_SHARE, ZONES,
+  HEART, HEART_NEIGHBOURS, isHeartArea, isHeartNeighbour, luckyKind, milestonesOf, NO_MILESTONES, tagsOf, WAVE_UNLOCK_SHARE, ZONES,
   type Milestones,
 } from '../src/domain/wall.ts'
 
@@ -16,17 +16,19 @@ test('lucky numbers', () => {
   for (const n of [2, 11, 99, 101, 1001, 124, 4812, 0, -7, null, undefined]) assert.equal(luckyKind(n as number), null, String(n))
 })
 
-test('heart neighbours ring the heart', () => {
+test('heart neighbours ring the heart, just outside its glow', () => {
   let n = 0
-  for (let x = HEART.x - 3; x < HEART.x + HEART.size + 3; x++) {
-    for (let y = HEART.y - 3; y < HEART.y + HEART.size + 3; y++) if (isHeartNeighbour(x, y, 1)) n++
+  for (let x = HEART.x - 4; x < HEART.x + HEART.w + 4; x++) {
+    for (let y = HEART.y - 4; y < HEART.y + HEART.h + 4; y++) if (isHeartNeighbour(x, y, 1)) n++
   }
   assert.equal(n, HEART_NEIGHBOURS)
-  assert.equal(HEART_NEIGHBOURS, 52)
-  assert.ok(isHeartNeighbour(HEART.x - 1, HEART.y - 1, 1))
-  assert.ok(isHeartNeighbour(HEART.x + HEART.size, HEART.y + 5, 1))
-  assert.ok(!isHeartNeighbour(HEART.x - 2, HEART.y, 1))
-  assert.ok(!isHeartNeighbour(HEART.x, HEART.y, 1))
+  assert.equal(HEART_NEIGHBOURS, 132)
+  // Left of the heart: 488 is the heart, 487 its glow, 486 the first spot on sale.
+  assert.ok(isHeartNeighbour(486, 500, 1))
+  assert.ok(isHeartNeighbour(500, 481, 1))
+  assert.ok(!isHeartNeighbour(487, 500, 1)) // glow
+  assert.ok(!isHeartNeighbour(485, 500, 1))
+  assert.ok(!isHeartNeighbour(500, 500, 1)) // the heart itself
   assert.ok(!isHeartNeighbour(HEART.x, HEART.y, HEART.size))
 })
 
@@ -50,7 +52,7 @@ test('milestones: first in zone, last spot, end of the first wave', () => {
   let n = 0
   for (let x = z1.min; x <= z1.max; x++) {
     for (let y = z1.min; y <= z1.max; y++) {
-      if (x >= HEART.x && x < HEART.x + HEART.size && y >= HEART.y && y < HEART.y + HEART.size) continue
+      if (isHeartArea(x, y)) continue
       all.push({ number: ++n, x, y, size: 1 })
     }
   }
@@ -83,7 +85,7 @@ test('tags of a frame', () => {
   assert.deepEqual(ids({ number: 4812, x: 400, y: 400, size: 1 }, m), ['first-wave'])
   assert.deepEqual(ids({ number: 77_777, x: 300, y: 300, size: 1 }, m), ['lucky'])
   assert.deepEqual(ids({ number: 60_000, x: 300, y: 300, size: 1 }, m), ['first-in-zone', 'lucky'])
-  assert.deepEqual(ids({ number: 1, x: HEART.x - 1, y: HEART.y, size: 1 }, m), ['founder', 'first-wave', 'lucky', 'heart-neighbour'])
+  assert.deepEqual(ids({ number: 1, x: 486, y: 500, size: 1 }, m), ['founder', 'first-wave', 'lucky', 'heart-neighbour'])
   // While wave 2 is closed, every frame is from the first wave.
   assert.deepEqual(ids({ number: 4812, x: 400, y: 400, size: 1 }, { ...m, firstWaveLast: null }), ['first-wave'])
   // Without milestones only the frame's own tags.
