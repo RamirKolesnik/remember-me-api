@@ -198,6 +198,64 @@ test('a gift is held wrapped, gets its number when paid and unwraps once', { ski
   assert.match(sqlError(`select unwrap_gift('${token('z')}', 'Bob', '', null, null, null)`), /gift_not_found/)
 })
 
+// A frame bought from another one ("Claim a spot nearby" / "Join this community"), held and paid.
+let holds = 0
+const buy = (x: number, y: number, source: number | string | null, opts: { gift?: boolean; pay?: boolean } = {}) => {
+  const src = source === null ? 'null, null' : `'nearby', ${source}`
+  const gift = opts.gift ? `'${String(++holds).padStart(32, 'q')}'` : 'null'
+  const id = sql(`select reserve_frame(${x}, ${y}, 1, 3, 199, 'N', '', null, 'src${++holds}', 15, null, ${gift}, ${src})`)
+  if (opts.pay !== false) sql(`select activate_frame(${id}, 'pay_src_${id}')`)
+  return id
+}
+const rootOf = (id: string) => sql(`select coalesce(community_root::text, '-') from frames where id = ${id}`)
+
+test('a frame bought next to another joins its group when it touches it', { skip }, () => {
+  const head = buy(700, 700, null)
+  const a = buy(701, 700, head)
+  assert.equal(rootOf(a), head, 'next to the head: in')
+  assert.equal(sql(`select source, source_frame from frames where id = ${a}`), `nearby|${head}`)
+  // From a member, touching that member by a corner only: in, and in the head's group (no nesting).
+  const b = buy(702, 701, a)
+  assert.equal(rootOf(b), head)
+  // From a member, but not touching the group: the source is kept, the group is not joined.
+  const far = buy(705, 700, a)
+  assert.equal(rootOf(far), '-')
+  assert.equal(sql(`select source_frame from frames where id = ${far}`), a)
+  assert.equal(sql(`select group_size(${head})`), '2')
+  // A frame that stands alone heads its own group.
+  const c = buy(706, 700, far)
+  assert.equal(rootOf(c), far)
+})
+
+test('gifts, unpaid holds and unknown sources never grow a group', { skip }, () => {
+  const head = buy(720, 720, null)
+  const gift = buy(721, 720, head, { gift: true })
+  assert.equal(rootOf(gift), '-', 'a gift never joins')
+  assert.equal(sql(`select source, source_frame from frames where id = ${gift}`), `nearby|${head}`)
+  const held = buy(720, 721, head, { pay: false })
+  assert.equal(rootOf(held), head, 'a hold joins, but counts only once paid')
+  assert.equal(sql(`select group_size(${head})`), '0')
+  // A hold is no source yet, and touching only a hold is not touching the group.
+  const past = buy(720, 722, held)
+  assert.equal(sql(`select coalesce(source_frame::text, '-') from frames where id = ${past}`), '-')
+  assert.equal(rootOf(past), '-')
+  const beside = buy(721, 722, head)
+  assert.equal(rootOf(beside), '-', 'touches the hold only, not a live frame of the group')
+  const ghost = buy(730, 730, 999999)
+  assert.equal(sql(`select coalesce(source, '-'), coalesce(source_frame::text, '-'), coalesce(community_root::text, '-') from frames where id = ${ghost}`), '-|-|-')
+  sql(`select activate_frame(${held}, 'pay_held')`)
+  assert.equal(sql(`select group_size(${head})`), '1')
+})
+
+test('a community has one head and a name no other has, whatever the case', { skip }, () => {
+  const h1 = buy(740, 740, null)
+  const h2 = buy(750, 750, null)
+  sql(`insert into communities (head_frame, name) values (${h1}, 'Night Owls')`)
+  assert.match(sqlError(`insert into communities (head_frame, name) values (${h2}, 'night owls')`), /communities_name_key/)
+  assert.match(sqlError(`insert into communities (head_frame, name) values (${h1}, 'Early Birds')`), /communities_head_frame_key/)
+  assert.match(sqlError(`insert into communities (head_frame, name) values (${h2}, '')`), /communities_name/)
+})
+
 test('only a wrapped gift may have no name', { skip }, () => {
   assert.match(sqlError(`select reserve_frame(644, 640, 1, 2, 299, '', '', null, 'n0', 15)`), /frames_name/)
   assert.match(sqlError(`update frames set gift_state = null where gift_token is not null`), /frames_gift/)

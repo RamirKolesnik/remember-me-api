@@ -14,6 +14,9 @@ import { rankCountries } from './domain/country.ts'
 import { countryOf } from './geo.ts'
 import { BIO_MAX, handleError, normalizeHandle, PROFILE_NAME_MAX } from './domain/profile.ts'
 import {
+  canFound, COMMUNITY_ABOUT_MAX, COMMUNITY_NAME_MAX, communityTextError, SOURCE_KINDS, tidyName, type SourceKind,
+} from './domain/community.ts'
+import {
   containsLink, FRAME_SIZE, HEART_CELLS, NAME_MAX, NOTE_MAX, NOTHING_SOLD, placementError, pricing, WALL_SIZE, zoneOfCell,
   zonePrice, type Sold, type ZoneId,
 } from './domain/wall.ts'
@@ -40,9 +43,12 @@ interface FrameRow {
   country: string | null
   paid_at: Date | null
   gift_state: 'wrapped' | 'unwrapped' | null
+  community: string | null
 }
 
-const FRAME_COLUMNS = 'id, number, x, y, size, zone, name, note, photo_key, country, paid_at, gift_state'
+// community: the named community the frame belongs to, as a member or as its head.
+const FRAME_COLUMNS = `id, number, x, y, size, zone, name, note, photo_key, country, paid_at, gift_state,
+  (select c.id from communities c where c.head_frame = coalesce(frames.community_root, frames.id)) as community`
 /** Owner keys are random UUIDs (v4) made by the site and sent in this header. */
 const OWNER_HEADER = 'x-owner-key'
 const OWNER_KEY = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
@@ -67,6 +73,7 @@ export async function buildApp(deps: Deps): Promise<FastifyInstance> {
     placedAt: r.paid_at,
     // 'wrapped': a gift box on the wall, no name or photo yet.
     gift: r.gift_state,
+    community: r.community ? Number(r.community) : null,
   })
 
   /** The owner behind the request's key, made on first use; null without a valid key. */
@@ -358,6 +365,8 @@ export async function buildApp(deps: Deps): Promise<FastifyInstance> {
     /** Not needed for a gift: the recipient names it when they unwrap it. */
     name?: string; note?: string; photoKey?: string; captchaToken?: string
     gift?: boolean
+    /** Where the buyer came from: "Claim a spot nearby" or "Join this community" on that frame. */
+    source?: SourceKind; sourceFrameId?: number
   }
 
   app.post<{ Body: ReserveBody }>('/reservations', {
@@ -373,12 +382,16 @@ export async function buildApp(deps: Deps): Promise<FastifyInstance> {
           photoKey: { type: 'string', pattern: '^[A-Za-z0-9_-]{8,40}$' },
           captchaToken: { type: 'string', maxLength: 4096 },
           gift: { type: 'boolean' },
+          source: { type: 'string', enum: [...SOURCE_KINDS] },
+          sourceFrameId: { type: 'integer', minimum: 1 },
         },
       },
     },
   }, async (req, reply) => {
     const b = req.body
     const gift = b.gift === true
+    // Both or neither. A source that is not a live frame is dropped by reserve_frame.
+    const source = b.source && b.sourceFrameId ? { kind: b.source, frame: b.sourceFrameId } : null
     // A gift carries no name, note or photo: the recipient adds them.
     const name = gift ? '' : (b.name ?? '').trim()
     const note = gift ? '' : (b.note ?? '').trim()
@@ -403,9 +416,11 @@ export async function buildApp(deps: Deps): Promise<FastifyInstance> {
     const giftToken = gift ? randomBytes(24).toString('base64url') : null
     let id: string
     try {
+      // The frame joins the source's group here if it touches it (never a gift).
       const { rows } = await db.query<{ id: string }>(
-        'select reserve_frame($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) as id',
-        [b.x, b.y, FRAME_SIZE, zone, price, name, note, photoKey ?? null, req.ip, config.reservationMinutes, owner, giftToken],
+        'select reserve_frame($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) as id',
+        [b.x, b.y, FRAME_SIZE, zone, price, name, note, photoKey ?? null, req.ip, config.reservationMinutes, owner, giftToken,
+          source?.kind ?? null, source?.frame ?? null],
       )
       id = rows[0]!.id
     } catch (err) {
@@ -469,17 +484,30 @@ export async function buildApp(deps: Deps): Promise<FastifyInstance> {
     reply.header('cache-control', 'private, no-store')
     const owner = await ownerOf(req)
     if (!owner) return reply.code(401).send({ error: 'owner_key_required' })
-    const { rows } = await db.query<FrameRow & { gifted_by: string | null; owner_id: string | null; gift_token: string | null }>(
-      `select ${FRAME_COLUMNS}, owner_id, gifted_by, gift_token from frames
+    const { rows } = await db.query<FrameRow & {
+      gifted_by: string | null; owner_id: string | null; gift_token: string | null; community_root: string | null; members: number
+    }>(
+      // members: the frame's group (people who settled round it), the frame not counted.
+      `select ${FRAME_COLUMNS}, owner_id, gifted_by, gift_token, community_root,
+              case when community_root is null then group_size(id) else 0 end as members
+       from frames
        where status = 'active' and (owner_id = $1 or (gifted_by = $1 and gift_state = 'wrapped'))
        order by number`, [owner],
     )
+    const { rows: heads } = await db.query<{ id: string; head_frame: string; name: string; description: string }>(
+      `select c.id, c.head_frame, c.name, c.description from communities c
+       join frames f on f.id = c.head_frame where f.owner_id = $1 and f.status = 'active' order by c.id`, [owner],
+    )
     return {
-      frames: rows.filter((r) => r.owner_id === owner).map(toFrame),
+      // A frame in someone else's group can't head one: inGroup.
+      frames: rows.filter((r) => r.owner_id === owner).map((r) => ({
+        ...toFrame(r), members: r.members, inGroup: r.community_root !== null,
+      })),
       gifts: rows.filter((r) => r.gifted_by === owner && r.gift_state === 'wrapped').map((r) => ({
         ...toFrame(r),
         giftToken: r.gift_token,
       })),
+      communities: heads.map((c) => ({ id: Number(c.id), headFrameId: Number(c.head_frame), name: c.name, description: c.description })),
     }
   })
 
@@ -645,6 +673,137 @@ export async function buildApp(deps: Deps): Promise<FastifyInstance> {
     if (!owner) return reply.code(401).send({ error: 'owner_key_required' })
     await db.query('delete from profiles where owner_id = $1', [owner])
     return reply.code(204).send()
+  })
+
+  // Communities: patches of frames grown round one frame, its head, and named
+  // by the head's owner once more than 8 people settled round it (see
+  // domain/community.ts and migration 014). Few rows: sizes are counted on demand.
+  interface CommunityRow {
+    id: string; name: string; description: string; created_at: Date; head_frame: string
+    head_number: number | null; head_name: string; head_photo: string | null
+    members: number; place: string; total: string
+  }
+  const COMMUNITY_TABLE = `
+    select t.*, rank() over (order by t.members desc) as place, count(*) over () as total from (
+      select c.id, c.name, c.description, c.created_at, c.head_frame,
+             h.number as head_number, h.name as head_name, h.photo_key as head_photo,
+             1 + group_size(c.head_frame) as members
+      from communities c join frames h on h.id = c.head_frame and h.status = 'active'
+    ) t`
+
+  /** The plate of a community: its text, size, place in the top and its head. */
+  async function communityView(id: number | string) {
+    const { rows } = await db.query<CommunityRow>(`select * from (${COMMUNITY_TABLE}) r where id = $1`, [id])
+    const c = rows[0]
+    if (!c) return null
+    const { rows: head } = await db.query<FrameRow>(`select ${FRAME_COLUMNS} from frames where id = $1`, [c.head_frame])
+    // The head's profile, if its owner has one that shows this frame.
+    const { rows: prof } = await db.query<{ handle: string }>(
+      `select p.handle from frames f join profiles p on p.owner_id = f.owner_id
+       where f.id = $1 and not (f.id = any(p.hidden))`, [c.head_frame],
+    )
+    return {
+      id: Number(c.id), name: c.name, description: c.description, createdAt: c.created_at,
+      members: Number(c.members), place: Number(c.place), of: Number(c.total),
+      head: toFrame(head[0]!), headHandle: prof[0]?.handle ?? null,
+    }
+  }
+
+  // The top: most members first. Every open wall asks, so one answer is shared a little while.
+  const topCache = new Map<number, { at: number; body: Promise<unknown> }>()
+  app.get<{ Querystring: { limit: number } }>('/communities', {
+    schema: {
+      querystring: { type: 'object', properties: { limit: { type: 'integer', minimum: 1, maximum: 50, default: 10 } } },
+    },
+  }, async (req, reply) => {
+    const { limit } = req.query
+    const now = Date.now()
+    let hit = topCache.get(limit)
+    if (!hit || now - hit.at > COUNTRIES_TTL_MS / 2) {
+      const body = db.query<CommunityRow>(`${COMMUNITY_TABLE} order by place, created_at, id limit $1`, [limit])
+        .then(({ rows }) => ({
+          total: rows[0] ? Number(rows[0].total) : 0,
+          communities: rows.map((c) => ({
+            id: Number(c.id), name: c.name, members: Number(c.members), place: Number(c.place),
+            head: {
+              id: Number(c.head_frame), number: c.head_number, name: c.head_name,
+              photoUrl: c.head_photo ? `${config.publicUrl}/photos/${c.head_photo}` : null,
+            },
+          })),
+        }))
+      hit = { at: now, body }
+      topCache.set(limit, hit)
+      body.catch(() => topCache.delete(limit))
+    }
+    reply.header('cache-control', 'public, max-age=15')
+    return hit.body
+  })
+
+  app.get<{ Params: { id: number } }>('/communities/:id', { schema: { params: idParams } }, async (req, reply) => {
+    const view = await communityView(req.params.id)
+    if (!view) return reply.code(404).send({ error: 'community_not_found' })
+    reply.header('cache-control', 'public, max-age=15')
+    return view
+  })
+
+  interface CommunityBody { frameId: number; name: string; description?: string }
+
+  // Name a community, or rename it: only the head frame's owner, and naming
+  // only once more than 8 people settled round it. Members can't head one.
+  app.put<{ Body: CommunityBody }>('/me/communities', {
+    schema: {
+      body: {
+        type: 'object',
+        required: ['frameId', 'name'],
+        additionalProperties: false,
+        properties: {
+          frameId: { type: 'integer', minimum: 1 },
+          name: { type: 'string', maxLength: COMMUNITY_NAME_MAX * 2 },
+          description: { type: 'string', maxLength: COMMUNITY_ABOUT_MAX * 2 },
+        },
+      },
+    },
+  }, async (req, reply) => {
+    reply.header('cache-control', 'private, no-store')
+    const owner = await ownerOf(req)
+    if (!owner) return reply.code(401).send({ error: 'owner_key_required' })
+    const b = req.body
+    const { rows: own } = await db.query<{ owner_id: string | null; community_root: string | null; status: string }>(
+      'select owner_id, community_root, status from frames where id = $1', [b.frameId],
+    )
+    const f = own[0]
+    if (!f || f.status !== 'active' || f.owner_id !== owner) return reply.code(403).send({ error: 'not_your_frame' })
+    if (f.community_root) return reply.code(422).send({ error: 'in_a_community' })
+    const name = tidyName(b.name)
+    const about = (b.description ?? '').trim()
+    const textError = communityTextError(name, about)
+    if (textError) return reply.code(422).send({ error: textError })
+
+    let id: string
+    try {
+      const { rows: named } = await db.query<{ id: string }>(
+        `update communities set name = $2, description = $3, updated_at = now() where head_frame = $1 returning id`,
+        [b.frameId, name, about],
+      )
+      if (named[0]) {
+        id = named[0].id
+      } else {
+        const { rows: size } = await db.query<{ n: number }>('select group_size($1) as n', [b.frameId])
+        const members = size[0]?.n ?? 0
+        if (!canFound(members)) return reply.code(422).send({ error: 'too_few_members', members })
+        const { rows } = await db.query<{ id: string }>(
+          'insert into communities (head_frame, name, description) values ($1, $2, $3) returning id', [b.frameId, name, about],
+        )
+        id = rows[0]!.id
+      }
+    } catch (err) {
+      const e = err as { code?: string; constraint?: string }
+      if (e.code === '23505' && e.constraint === 'communities_name_key') return reply.code(409).send({ error: 'community_name_taken' })
+      if (e.code === '23505' && e.constraint === 'communities_head_frame_key') return reply.code(409).send({ error: 'community_exists' })
+      throw err
+    }
+    topCache.clear()
+    return communityView(id)
   })
 
   const tokenParams = { type: 'object', properties: { token: { type: 'string', pattern: GIFT_TOKEN } } }
