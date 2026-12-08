@@ -48,6 +48,8 @@ jobs:
           curl -sf "localhost:8080/wall/pricing" | grep -q '"milestones":{"firstWaveLast":null'
           curl -sf "localhost:8080/price?x=500&y=500" | grep -q '"error":"heart_not_for_sale"'
           curl -sf "localhost:8080/wall/stats" | grep -q '"cellsLeft":1004004'
+          curl -sf "localhost:8080/communities" | grep -q '"total":0,"communities":\[\]'
+          test "$(curl -s -o /dev/null -w '%{http_code}' localhost:8080/communities/1)" = "404"
           test "$(curl -s -o /dev/null -w '%{http_code}' -X POST localhost:8080/reservations -H 'content-type: application/json' -d '{"x":10,"y":10,"size":1,"name":"Ci"}')" = "503"
           kill "$(cat server.pid)"
 
@@ -158,6 +160,43 @@ jobs:
           curl -s -o /dev/null -X OPTIONS localhost:8081/me/profile -H 'origin: http://localhost:3000' -H 'access-control-request-method: PUT' -D - | grep -qi 'access-control-allow-methods:.*PUT'
           test "$(curl -s -o /dev/null -w '%{http_code}' -X DELETE localhost:8081/me/profile -H "x-owner-key: $getter")" = "204"
           test "$(curl -s -o /dev/null -w '%{http_code}' "localhost:8081/frames/$gid/profile")" = "404"
+          # Communities: nine people settle round a frame through "Claim a spot nearby", then its owner names it
+          headkey=33333333-3333-4333-8333-333333333333
+          memberkey=44444444-4444-4444-8444-444444444444
+          buy() {
+            local r i
+            r=$(curl -sf -X POST localhost:8081/reservations -H 'content-type: application/json' -H "x-owner-key: $2" -d "$1")
+            i=$(echo "$r" | node -pe 'JSON.parse(require("fs").readFileSync(0)).id')
+            curl -s -o /dev/null -X POST "localhost:8081/sandbox/checkout/$i/pay" -H 'content-type: application/x-www-form-urlencoded'
+            echo "$i"
+          }
+          hid=$(buy '{"x":440,"y":440,"name":"Head"}' $headkey)
+          for c in 439,439 440,439 441,439 439,440 441,440 439,441 440,441 441,441; do
+            buy "{\"x\":${c%,*},\"y\":${c#*,},\"name\":\"N\",\"source\":\"nearby\",\"sourceFrameId\":$hid}" $memberkey > /dev/null
+          done
+          curl -sf localhost:8081/me/frames -H "x-owner-key: $headkey" | grep -q '"members":8'
+          name_it() { curl -s -o /dev/null -w '%{http_code}' -X PUT localhost:8081/me/communities -H 'content-type: application/json' -H "x-owner-key: $1" -d "$2"; }
+          test "$(name_it $headkey "{\"frameId\":$hid,\"name\":\"Ci Owls\"}")" = "422"  # 8 is not more than 8
+          # A gift next door never joins
+          buy "{\"x\":438,\"y\":440,\"gift\":true,\"source\":\"nearby\",\"sourceFrameId\":$hid}" $memberkey > /dev/null
+          curl -sf localhost:8081/me/frames -H "x-owner-key: $headkey" | grep -q '"members":8'
+          nine=$(buy "{\"x\":442,\"y\":440,\"name\":\"Ninth\",\"source\":\"nearby\",\"sourceFrameId\":$hid}" $memberkey)
+          test "$(name_it $memberkey "{\"frameId\":$hid,\"name\":\"Ci Owls\"}")" = "403"  # not the head's owner
+          test "$(name_it $memberkey "{\"frameId\":$nine,\"name\":\"Ci Owls\"}")" = "422"  # a member never heads one
+          test "$(name_it $headkey "{\"frameId\":$hid,\"name\":\"owls.com\"}")" = "422"
+          cres=$(curl -sf -X PUT localhost:8081/me/communities -H 'content-type: application/json' -H "x-owner-key: $headkey" \
+            -d "{\"frameId\":$hid,\"name\":\"  Ci   Owls \",\"description\":\"Up late\"}")
+          echo "$cres" | grep -q '"name":"Ci Owls","description":"Up late"'
+          echo "$cres" | grep -q '"members":10,"place":1,"of":1'
+          cid=$(echo "$cres" | node -pe 'JSON.parse(require("fs").readFileSync(0)).id')
+          curl -sf localhost:8081/communities | grep -q "\"total\":1,\"communities\":\[{\"id\":$cid,\"name\":\"Ci Owls\",\"members\":10"
+          curl -sf "localhost:8081/frames/$nine" | grep -q "\"community\":$cid"
+          curl -sf "localhost:8081/frames/$hid" | grep -q "\"community\":$cid"
+          curl -sf "localhost:8081/frames/$id" | grep -q '"community":null'
+          curl -sf localhost:8081/me/frames -H "x-owner-key: $headkey" | grep -q "\"communities\":\[{\"id\":$cid,\"headFrameId\":$hid"
+          # Renaming keeps it; another community can't take the name
+          curl -sf -X PUT localhost:8081/me/communities -H 'content-type: application/json' -H "x-owner-key: $headkey" \
+            -d "{\"frameId\":$hid,\"name\":\"Ci Night Owls\"}" | grep -q "\"id\":$cid,\"name\":\"Ci Night Owls\""
           # Cancel frees the spot
           res2=$(curl -sf -X POST localhost:8081/reservations -H 'content-type: application/json' -d '{"x":420,"y":420,"size":1,"name":"Quitter"}')
           id2=$(echo "$res2" | node -pe 'JSON.parse(require("fs").readFileSync(0)).id')
