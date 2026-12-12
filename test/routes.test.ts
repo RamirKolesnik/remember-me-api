@@ -146,6 +146,15 @@ test('an empty wall: prices, waves, counts', { skip }, async () => {
   assert.deepEqual(await json(bare, '/communities'), { total: 0, communities: [] })
   assert.equal((await get(bare, '/communities/1')).statusCode, 404)
   assert.deepEqual(await json(bare, '/wall/holds'), { holds: [] })
+  // Everything an open wall polls, in one request; slow parts only on request.
+  const live = await json(bare, '/wall/live?since=0')
+  assert.deepEqual([live.recent, live.unwrapped, live.pricing.foundersLeft], [[], [], 1000])
+  assert.ok(live.now > 0)
+  assert.equal(live.countries, undefined)
+  const slow = await json(bare, '/wall/live?slow=1')
+  assert.deepEqual(slow.communities, { total: 0, communities: [] })
+  assert.deepEqual(slow.countries, await json(bare, '/wall/countries'))
+  assert.equal((await get(bare, '/wall/live?recent=500')).statusCode, 400)
 })
 
 test('no payment provider: holds are refused', { skip }, async () => {
@@ -242,6 +251,9 @@ test('the wall after the first purchase', { skip }, async () => {
   // The first frame on the wall is the first in its zone.
   const zone = (await json(shop, `/frames/${first}`)).zone
   assert.equal(p.milestones.zones[zone].first, firstNumber)
+  const live = await json(shop, '/wall/live?recent=3')
+  assert.deepEqual(live.recent.map((f: { id: number }) => f.id), [first])
+  assert.deepEqual(live.pricing, p)
 })
 
 test('countries', { skip }, async () => {
@@ -304,6 +316,8 @@ test('a gift is unwrapped once, and becomes the recipient\'s', { skip }, async (
   assert.deepEqual(fresh.frames.map((f: { id: number }) => f.id), [gift])
   assert.ok(fresh.now >= since)
   assert.deepEqual((await json(shop, `/wall/unwrapped?since=${Date.now() + 60_000}`)).frames, [])
+  assert.deepEqual((await json(shop, `/wall/live?since=${since}`)).unwrapped.map((f: { id: number }) => f.id), [gift])
+  assert.deepEqual((await json(shop, `/wall/live?since=${fresh.now}`)).unwrapped, [])
   const twice = await unwrap({ name: 'Twice' })
   assert.equal(twice.statusCode, 409)
   assert.equal(twice.json().error, 'gift_unwrapped')
@@ -374,6 +388,7 @@ test('communities: nine settle round a frame, then its owner names it', { skip }
   const top = await json(shop, '/communities')
   assert.equal(top.total, 1)
   assert.deepEqual([top.communities[0].id, top.communities[0].name, top.communities[0].members], [c.id, 'Ci Owls', 10])
+  assert.deepEqual((await json(shop, '/wall/live?slow=1')).communities, top)
   assert.equal((await json(shop, `/communities/${c.id}`)).name, 'Ci Owls')
   assert.equal((await json(shop, `/frames/${ninth}`)).community, c.id)
   assert.equal((await json(shop, `/frames/${head}`)).community, c.id)

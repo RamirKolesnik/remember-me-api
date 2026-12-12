@@ -38,7 +38,7 @@ interface ReserveBody {
 }
 
 export async function reservationRoutes(app: FastifyInstance, deps: RouteDeps) {
-  const { config, db, captcha, payments, stories, wall } = deps
+  const { config, db, captcha, payments, stories, feeds: { wall } } = deps
 
   app.get<{ Querystring: { x: number; y: number } }>('/price', {
     schema: {

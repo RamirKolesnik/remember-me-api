@@ -4,29 +4,14 @@
 import type { FastifyInstance } from 'fastify'
 import type { RouteDeps } from '../app.ts'
 import { canFound, COMMUNITY_ABOUT_MAX, COMMUNITY_NAME_MAX, communityTextError, tidyName } from '../domain/community.ts'
-import { cached } from '../http/cache.ts'
-import { FRAME_COLUMNS, frameView, photoUrl, type FrameRow } from '../http/frames.ts'
+import { COMMUNITY_TABLE, type CommunityRow } from '../feeds.ts'
+import { FRAME_COLUMNS, frameView, type FrameRow } from '../http/frames.ts'
 import { ownerOf } from '../http/owner.ts'
 import { idParams } from '../http/schemas.ts'
 
-const TOP_TTL_MS = 15_000
-
-interface CommunityRow {
-  id: string; name: string; description: string; created_at: Date; head_frame: string
-  head_number: number | null; head_name: string; head_photo: string | null
-  members: number; place: string; total: string
-}
-const COMMUNITY_TABLE = `
-  select t.*, rank() over (order by t.members desc) as place, count(*) over () as total from (
-    select c.id, c.name, c.description, c.created_at, c.head_frame,
-           h.number as head_number, h.name as head_name, h.photo_key as head_photo,
-           1 + group_size(c.head_frame) as members
-    from communities c join frames h on h.id = c.head_frame and h.status = 'active'
-  ) t`
-
 interface CommunityBody { frameId: number; name: string; description?: string }
 
-export async function communityRoutes(app: FastifyInstance, { config, db }: RouteDeps) {
+export async function communityRoutes(app: FastifyInstance, { config, db, feeds }: RouteDeps) {
   const toFrame = frameView(config.publicUrl)
 
   /** The plate of a community: its text, size, place in the top and its head. */
@@ -48,18 +33,7 @@ export async function communityRoutes(app: FastifyInstance, { config, db }: Rout
   }
 
   // The top: most members first. Every open wall asks, so one answer is shared a little while.
-  const top = cached(TOP_TTL_MS, (limit: number) =>
-    db.query<CommunityRow>(`${COMMUNITY_TABLE} order by place, created_at, id limit $1`, [limit])
-      .then(({ rows }) => ({
-        total: rows[0] ? Number(rows[0].total) : 0,
-        communities: rows.map((c) => ({
-          id: Number(c.id), name: c.name, members: Number(c.members), place: Number(c.place),
-          head: {
-            id: Number(c.head_frame), number: c.head_number, name: c.head_name,
-            photoUrl: c.head_photo ? photoUrl(config.publicUrl, c.head_photo) : null,
-          },
-        })),
-      })))
+  const top = feeds.communityTop
   app.get<{ Querystring: { limit: number } }>('/communities', {
     schema: {
       querystring: { type: 'object', properties: { limit: { type: 'integer', minimum: 1, maximum: 50, default: 10 } } },

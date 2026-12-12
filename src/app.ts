@@ -6,8 +6,7 @@ import type { CaptchaVerifier } from './adapters/captcha.ts'
 import type { PaymentProvider } from './adapters/payments.ts'
 import type { Moderator } from './adapters/moderation.ts'
 import type { Stories } from './stories.ts'
-import { wallNow, type WallNow } from './milestones.ts'
-import { cached, type Cached } from './http/cache.ts'
+import { feeds, type Feeds } from './feeds.ts'
 import { communityRoutes } from './routes/communities.ts'
 import { frameRoutes } from './routes/frames.ts'
 import { giftRoutes } from './routes/gifts.ts'
@@ -29,11 +28,9 @@ export type Deps = {
 
 /** What every route plugin gets: the deps, plus answers shared between plugins. */
 export type RouteDeps = Deps & {
-  /** Sales per zone and milestones, shared a few seconds: every open wall polls prices. */
-  wall: Cached<void, WallNow>
+  /** What open walls poll (prices, newest frames, countries, communities' top), shared a few seconds. */
+  feeds: Feeds
 }
-
-const PRICING_TTL_MS = 3_000
 
 /** logger: false keeps tests quiet. */
 export async function buildApp(deps: Deps, opts: { logger?: boolean } = {}): Promise<FastifyInstance> {
@@ -47,7 +44,7 @@ export async function buildApp(deps: Deps, opts: { logger?: boolean } = {}): Pro
     return { ok: true, payments: payments.name, moderation: moderator.name }
   })
 
-  const routeDeps: RouteDeps = { ...deps, wall: cached(PRICING_TTL_MS, () => wallNow(db)) }
+  const routeDeps: RouteDeps = { ...deps, feeds: feeds(db, config.publicUrl) }
   for (const routes of [
     wallRoutes, frameRoutes, photoRoutes, reservationRoutes, meRoutes, profileRoutes, communityRoutes, giftRoutes,
   ]) {
