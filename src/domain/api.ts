@@ -72,8 +72,37 @@ export interface ApiFrameCard extends ApiFrame {
   storyUrl: string
 }
 
-/** GET /wall/frames?x0&y0&x1&y1, GET /wall/recent */
+/** GET /wall/frames?x0&y0&x1&y1 (the site now loads the wall from /wall/cells), GET /wall/recent */
 export interface FramesAnswer { frames: ApiFrame[] }
+
+/**
+ * GET /wall/cells: every live frame, light, to draw the wall from. One array
+ * per field; the i-th entry of each belongs to the i-th frame. No notes: the
+ * card asks for them (GET /frames/:id).
+ */
+export interface CellsAnswer {
+  /** A photo's link is `photoBase + photo[i]`. */
+  photoBase: string
+  id: number[]
+  /** 0 when the frame has none (never on a live frame). */
+  number: number[]
+  x: number[]
+  y: number[]
+  size: number[]
+  /** '' on a wrapped gift. */
+  name: string[]
+  /** Photo key, '' for none. */
+  photo: string[]
+  /** ISO country code, '' when unknown. */
+  country: string[]
+  /** 0: not a gift, 1: wrapped, 2: unwrapped. */
+  gift: (0 | 1 | 2)[]
+  /** Community id, 0 for none. */
+  community: number[]
+  /** When it was paid: `paidBase + paid[i]` seconds since the epoch; paid[i] is -1 when unknown. */
+  paidBase: number
+  paid: number[]
+}
 
 /** GET /wall/stats */
 export interface StatsAnswer { frames: number; cellsTaken: number; cellsLeft: number }

@@ -2,16 +2,55 @@
 // (one by one, or all at once through /wall/live), countries, prices and holds.
 import type { FastifyInstance } from 'fastify'
 import type { RouteDeps } from '../app.ts'
-import type { FramesAnswer, HoldsAnswer, LiveAnswer, StatsAnswer } from '../domain/api.ts'
+import type { CellsAnswer, FramesAnswer, HoldsAnswer, LiveAnswer, StatsAnswer } from '../domain/api.ts'
 import { HEART_CELLS, WALL_SIZE } from '../domain/wall.ts'
+import { cached } from '../http/cache.ts'
 import { fail } from '../http/errors.ts'
-import { FRAME_COLUMNS, frameView, type FrameRow } from '../http/frames.ts'
+import { FRAME_COLUMNS, frameView, photoUrl, type FrameRow } from '../http/frames.ts'
 
 const MAX_VIEW_CELLS = 250_000 // a 500x500 window at most per request
 const RECENT_MAX = 30
 const TOP_MAX = 50
+/** The whole wall is asked for once per page open: one answer shared a few seconds. */
+const CELLS_TTL_MS = 5_000
 
 interface LiveQuery { since: number; recent: number; top: number; slow: 0 | 1 }
+
+export interface CellRow {
+  id: string; number: number | null; x: number; y: number; size: number; name: string
+  photo_key: string | null; country: string | null; gift_state: 'wrapped' | 'unwrapped' | null; community: string | null
+  paid_at: Date | null
+}
+
+const GIFT_CODE = { wrapped: 1, unwrapped: 2 } as const
+
+/** Live frames as columns (see CellsAnswer): a fraction of the JSON of /wall/frames. */
+export function cellsView(publicUrl: string, rows: CellRow[]): CellsAnswer {
+  const a: CellsAnswer = {
+    photoBase: photoUrl(publicUrl, ''),
+    id: [], number: [], x: [], y: [], size: [], name: [], photo: [], country: [], gift: [], community: [],
+    paidBase: 0, paid: [],
+  }
+  // Times from the first payment on, so the numbers stay short.
+  const secs = rows.map((r) => (r.paid_at ? Math.floor(r.paid_at.getTime() / 1000) : 0))
+  a.paidBase = secs.reduce((m, s) => (s && (!m || s < m) ? s : m), 0)
+  rows.forEach((r, i) => {
+    const gift = r.gift_state ? GIFT_CODE[r.gift_state] : 0
+    a.id.push(Number(r.id))
+    a.number.push(r.number ?? 0)
+    a.x.push(r.x)
+    a.y.push(r.y)
+    a.size.push(r.size)
+    // A wrapped gift has no name yet: it reads "A gift" on the site.
+    a.name.push(gift === 1 ? '' : r.name)
+    a.photo.push(r.photo_key ?? '')
+    a.country.push(r.country ?? '')
+    a.gift.push(gift)
+    a.community.push(r.community ? Number(r.community) : 0)
+    a.paid.push(secs[i] ? secs[i]! - a.paidBase : -1)
+  })
+  return a
+}
 
 export async function wallRoutes(app: FastifyInstance, { config, db, feeds }: RouteDeps) {
   const toFrame = frameView(config.publicUrl)
@@ -27,6 +66,23 @@ export async function wallRoutes(app: FastifyInstance, { config, db, feeds }: Ro
     return { frames, cellsTaken: cells, cellsLeft: WALL_SIZE * WALL_SIZE - cells } satisfies StatsAnswer
   })
 
+  // The whole wall, light: what the site draws it from when it opens. Notes
+  // are left out; a card asks for its own (/frames/:id).
+  const cells = cached(CELLS_TTL_MS, async () => {
+    const { rows } = await db.query<CellRow>(
+      `select id, number, x, y, size, name, photo_key, country, gift_state, paid_at,
+         (select c.id from communities c where c.head_frame = coalesce(frames.community_root, frames.id)) as community
+       from frames where status = 'active' order by id`,
+    )
+    return cellsView(config.publicUrl, rows)
+  })
+  app.get('/wall/cells', async (_req, reply) => {
+    const body = await cells()
+    reply.header('cache-control', 'public, max-age=5')
+    return body
+  })
+
+  // Frames in a window, whole (the site loaded the wall this way before /wall/cells).
   app.get<{ Querystring: { x0: number; y0: number; x1: number; y1: number } }>('/wall/frames', {
     schema: {
       querystring: {
