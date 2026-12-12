@@ -2,7 +2,9 @@
 // Their profile is in profiles.ts, naming a community in communities.ts.
 import type { FastifyInstance } from 'fastify'
 import type { RouteDeps } from '../app.ts'
+import type { CountryAnswer, MyFramesAnswer } from '../domain/api.ts'
 import { countryOf } from '../geo.ts'
+import { fail } from '../http/errors.ts'
 import { FRAME_COLUMNS, frameView, type FrameRow } from '../http/frames.ts'
 import { ownerOf } from '../http/owner.ts'
 
@@ -13,7 +15,7 @@ export async function meRoutes(app: FastifyInstance, { config, db }: RouteDeps) 
   // country search. Worked out per request; nothing is stored.
   app.get('/me/country', async (req, reply) => {
     reply.header('cache-control', 'private, max-age=3600')
-    return { country: await countryOf(req.headers, req.ip) }
+    return { country: await countryOf(req.headers, req.ip) } satisfies CountryAnswer
   })
 
   // The visitor's own frames and the gifts they gave that are still wrapped,
@@ -22,7 +24,7 @@ export async function meRoutes(app: FastifyInstance, { config, db }: RouteDeps) 
   app.get('/me/frames', async (req, reply) => {
     reply.header('cache-control', 'private, no-store')
     const owner = await ownerOf(db, req)
-    if (!owner) return reply.code(401).send({ error: 'owner_key_required' })
+    if (!owner) return reply.code(401).send(fail('owner_key_required'))
     const { rows } = await db.query<FrameRow & {
       gifted_by: string | null; owner_id: string | null; gift_token: string | null; community_root: string | null; members: number
     }>(
@@ -47,6 +49,6 @@ export async function meRoutes(app: FastifyInstance, { config, db }: RouteDeps) 
         giftToken: r.gift_token,
       })),
       communities: heads.map((c) => ({ id: Number(c.id), headFrameId: Number(c.head_frame), name: c.name, description: c.description })),
-    }
+    } satisfies MyFramesAnswer
   })
 }

@@ -2,7 +2,9 @@
 // (one by one, or all at once through /wall/live), countries, prices and holds.
 import type { FastifyInstance } from 'fastify'
 import type { RouteDeps } from '../app.ts'
+import type { FramesAnswer, HoldsAnswer, LiveAnswer, StatsAnswer } from '../domain/api.ts'
 import { HEART_CELLS, WALL_SIZE } from '../domain/wall.ts'
+import { fail } from '../http/errors.ts'
 import { FRAME_COLUMNS, frameView, type FrameRow } from '../http/frames.ts'
 
 const MAX_VIEW_CELLS = 250_000 // a 500x500 window at most per request
@@ -22,7 +24,7 @@ export async function wallRoutes(app: FastifyInstance, { config, db, feeds }: Ro
       [HEART_CELLS],
     )
     const frames = Number(rows[0]?.frames ?? 0), cells = Number(rows[0]?.cells ?? 0)
-    return { frames, cellsTaken: cells, cellsLeft: WALL_SIZE * WALL_SIZE - cells }
+    return { frames, cellsTaken: cells, cellsLeft: WALL_SIZE * WALL_SIZE - cells } satisfies StatsAnswer
   })
 
   app.get<{ Querystring: { x0: number; y0: number; x1: number; y1: number } }>('/wall/frames', {
@@ -40,14 +42,14 @@ export async function wallRoutes(app: FastifyInstance, { config, db, feeds }: Ro
     },
   }, async (req, reply) => {
     const { x0, y0, x1, y1 } = req.query
-    if (x1 < x0 || y1 < y0) return reply.code(400).send({ error: 'bad_window' })
-    if ((x1 - x0 + 1) * (y1 - y0 + 1) > MAX_VIEW_CELLS) return reply.code(400).send({ error: 'window_too_large' })
+    if (x1 < x0 || y1 < y0) return reply.code(400).send(fail('bad_window'))
+    if ((x1 - x0 + 1) * (y1 - y0 + 1) > MAX_VIEW_CELLS) return reply.code(400).send(fail('window_too_large'))
     const { rows } = await db.query<FrameRow>(
       `select ${FRAME_COLUMNS} from frames
        where status = 'active' and x <= $3 and x + size - 1 >= $1 and y <= $4 and y + size - 1 >= $2`,
       [x0, y0, x1, y1],
     )
-    return { frames: rows.map(toFrame) }
+    return { frames: rows.map(toFrame) } satisfies FramesAnswer
   })
 
   // "Just immortalized": the newest live frames, newest first.
@@ -118,7 +120,7 @@ export async function wallRoutes(app: FastifyInstance, { config, db, feeds }: Ro
     return {
       now: unwrapped.now, pricing, recent: recent.frames, unwrapped: unwrapped.frames,
       ...(slow ? { countries, communities } : {}),
-    }
+    } satisfies LiveAnswer
   })
 
   /** Cells that are on hold right now, so the spot picker can show them as taken. */
@@ -126,6 +128,6 @@ export async function wallRoutes(app: FastifyInstance, { config, db, feeds }: Ro
     const { rows } = await db.query<{ x: number; y: number; size: number }>(
       `select x, y, size from frames where status = 'reserved'`,
     )
-    return { holds: rows }
+    return { holds: rows } satisfies HoldsAnswer
   })
 }

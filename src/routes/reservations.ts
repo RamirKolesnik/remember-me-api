@@ -4,12 +4,14 @@ import { randomBytes } from 'node:crypto'
 import type { FastifyInstance } from 'fastify'
 import type pg from 'pg'
 import type { RouteDeps } from '../app.ts'
-import { SOURCE_KINDS, type SourceKind } from '../domain/community.ts'
+import type { PriceAnswer, ReserveAnswer, ReserveRequest } from '../domain/api.ts'
+import { SOURCE_KINDS } from '../domain/community.ts'
 import {
   containsLink, FRAME_SIZE, NAME_MAX, NOTE_MAX, NOTHING_SOLD, placementError, pricing, zoneOfCell, zonePrice,
   type Sold, type ZoneId,
 } from '../domain/wall.ts'
 import { countryOf } from '../geo.ts'
+import { fail } from '../http/errors.ts'
 import { photoExists } from '../http/frames.ts'
 import { ownerOf } from '../http/owner.ts'
 import { captchaSchema, cellSchema, photoKeySchema, sizeSchema } from '../http/schemas.ts'
@@ -28,15 +30,6 @@ async function soldNow(db: pg.Pool): Promise<Sold> {
   return sold
 }
 
-interface ReserveBody {
-  x: number; y: number; size?: number
-  /** Not needed for a gift: the recipient names it when they unwrap it. */
-  name?: string; note?: string; photoKey?: string; captchaToken?: string
-  gift?: boolean
-  /** Where the buyer came from: "Claim a spot nearby" or "Join this community" on that frame. */
-  source?: SourceKind; sourceFrameId?: number
-}
-
 export async function reservationRoutes(app: FastifyInstance, deps: RouteDeps) {
   const { config, db, captcha, payments, stories, feeds: { wall } } = deps
 
@@ -51,16 +44,16 @@ export async function reservationRoutes(app: FastifyInstance, deps: RouteDeps) {
   }, async (req) => {
     const { x, y } = req.query
     const error = placementError(x, y)
-    if (error) return { error }
+    if (error) return { error } satisfies PriceAnswer
     const z = zonePrice(pricing((await wall()).sold), zoneOfCell(x, y).id)
-    if (!z.open) return { error: 'zone_closed', wave: z.zone.wave }
+    if (!z.open) return { error: 'zone_closed', wave: z.zone.wave } satisfies PriceAnswer
     return {
       priceCents: z.priceCents, priceUsd: z.priceCents / 100, zone: z.zone.id,
       nextPriceCents: z.nextPriceCents, leftAtPrice: z.leftAtPrice,
-    }
+    } satisfies PriceAnswer
   })
 
-  app.post<{ Body: ReserveBody }>('/reservations', {
+  app.post<{ Body: ReserveRequest }>('/reservations', {
     schema: {
       body: {
         type: 'object',
@@ -88,18 +81,18 @@ export async function reservationRoutes(app: FastifyInstance, deps: RouteDeps) {
     const note = gift ? '' : (b.note ?? '').trim()
     const photoKey = gift ? undefined : b.photoKey
     const placement = placementError(b.x, b.y)
-    if (placement) return reply.code(422).send({ error: placement })
-    if (!gift && !name) return reply.code(422).send({ error: 'name_required' })
-    if (containsLink(name) || containsLink(note)) return reply.code(422).send({ error: 'links_not_allowed' })
-    if (!(await photoExists(db, photoKey))) return reply.code(422).send({ error: 'unknown_photo' })
-    if (!(await captcha.verify(b.captchaToken, req.ip))) return reply.code(403).send({ error: 'captcha_failed' })
-    if (!payments.configured) return reply.code(503).send({ error: 'payments_unavailable' })
+    if (placement) return reply.code(422).send(fail(placement))
+    if (!gift && !name) return reply.code(422).send(fail('name_required'))
+    if (containsLink(name) || containsLink(note)) return reply.code(422).send(fail('links_not_allowed'))
+    if (!(await photoExists(db, photoKey))) return reply.code(422).send(fail('unknown_photo'))
+    if (!(await captcha.verify(b.captchaToken, req.ip))) return reply.code(403).send(fail('captcha_failed'))
+    if (!payments.configured) return reply.code(503).send(fail('payments_unavailable'))
 
     // The heart is never sold here: placementError refuses any spot on it.
     // The price is the zone's current step, from a fresh count. Two buyers on
     // the very edge of a step may both get the lower price; that is fine.
     const z = zonePrice(pricing(await soldNow(db)), zoneOfCell(b.x, b.y).id)
-    if (!z.open) return reply.code(422).send({ error: 'zone_closed', wave: z.zone.wave })
+    if (!z.open) return reply.code(422).send(fail('zone_closed', { wave: z.zone.wave }))
     const zone = z.zone.id
     const price = z.priceCents
 
@@ -116,7 +109,7 @@ export async function reservationRoutes(app: FastifyInstance, deps: RouteDeps) {
       id = rows[0]!.id
     } catch (err) {
       const e = err as { code?: string; message?: string }
-      if (e.code === 'P0001' && e.message === 'spot_taken') return reply.code(409).send({ error: 'spot_taken' })
+      if (e.code === 'P0001' && e.message === 'spot_taken') return reply.code(409).send(fail('spot_taken'))
       if (e.code === 'P0001' && e.message === 'hold_exists') {
         // Point the buyer back to the hold they already have.
         const { rows } = await db.query<{ id: string }>(
@@ -125,7 +118,7 @@ export async function reservationRoutes(app: FastifyInstance, deps: RouteDeps) {
         // TODO: store each hold's checkout URL once a real provider is wired.
         const holdId = rows[0]?.id
         const checkoutUrl = holdId && payments.name === 'sandbox' ? `${config.publicUrl}/sandbox/checkout/${holdId}` : null
-        return reply.code(409).send({ error: 'hold_exists', holdId: holdId ? Number(holdId) : null, checkoutUrl })
+        return reply.code(409).send(fail('hold_exists', { holdId: holdId ? Number(holdId) : null, checkoutUrl }))
       }
       throw err
     }
@@ -140,10 +133,10 @@ export async function reservationRoutes(app: FastifyInstance, deps: RouteDeps) {
       description: `The Living Wall — ${gift ? 'gift' : 'frame'} at (${b.x}, ${b.y})`,
     })
     return reply.code(201).send({
-      id: Number(id), priceCents: price, priceUsd: price / 100, zone, expiresAt, checkoutUrl: checkout.url,
+      id: Number(id), priceCents: price, priceUsd: price / 100, zone, expiresAt: expiresAt.toISOString(), checkoutUrl: checkout.url,
       // The gift link (/gift/<token>) works once the gift is paid.
       giftToken,
-    })
+    } satisfies ReserveAnswer)
   })
 
   // Webhooks need the raw body to check the provider's signature: their own
@@ -151,7 +144,7 @@ export async function reservationRoutes(app: FastifyInstance, deps: RouteDeps) {
   await app.register(async (scope) => {
     scope.addContentTypeParser('application/json', { parseAs: 'string' }, (_req, body, done) => done(null, body))
     scope.post('/webhooks/payments', async (req, reply) => {
-      if (!payments.configured) return reply.code(503).send({ error: 'payments_unavailable' })
+      if (!payments.configured) return reply.code(503).send(fail('payments_unavailable'))
       const event = await payments.parseWebhook(req.headers, String(req.body ?? ''))
       if (!event) return reply.code(200).send({ ok: true })
       const { rows } = await db.query<{ ok: boolean }>('select activate_frame($1, $2) as ok', [event.frameId, event.paymentRef])
