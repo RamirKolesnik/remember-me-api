@@ -265,7 +265,7 @@ test('a frame carries its community: the head, every member, and those who join 
   const gift = buy(759, 760, head, { gift: true })
   assert.equal(communityOf(head), '-', 'no community before it is named')
   assert.equal(communityOf(a), '-')
-  const c = sql(`insert into communities (head_frame, name) values (${head}, 'Lanterns') returning id`)
+  const c = sql(`with n as (insert into communities (head_frame, name) values (${head}, 'Lanterns') returning id) select id from n`)
   assert.equal(communityOf(head), c, 'the head')
   assert.equal(communityOf(a), c, 'a member')
   assert.equal(communityOf(held), c, 'a member still on hold')
@@ -278,8 +278,8 @@ test('a frame carries its community: the head, every member, and those who join 
   sql(`update communities set name = 'Lights' where id = ${c}`)
   assert.equal(communityOf(b), c)
   // Nobody may set it by hand on a hold.
-  const forged = sql(`insert into frames (x, y, size, zone, price_cents, name, status, holder, expires_at, community)
-    values (780, 780, 1, 3, 199, 'F', 'reserved', 'forge', now() + interval '1 minute', ${c}) returning id`)
+  const forged = sql(`with n as (insert into frames (x, y, size, zone, price_cents, name, status, holder, expires_at, community)
+    values (780, 780, 1, 3, 199, 'F', 'reserved', 'forge', now() + interval '1 minute', ${c}) returning id) select id from n`)
   assert.equal(communityOf(forged), '-')
 })
 
