@@ -1,9 +1,52 @@
 # remember-me-api
 
-Backend of remember.me. The product brief lives in the claude.ai project "remember.me" (`claude/brief.md`).
+Backend of remember.me ("The Living Wall"): frames on the wall, holds while a buyer pays, payment webhooks, story cards, profiles, gifts, communities, reports. Workspace overview, cross-repo rules and the project docs (`../docs/`: brief, backlog, …): `../CLAUDE.md`. Endpoint table and how to place the heart's owner: `README.md`.
 
-- Node 22+ runs `.ts` files directly: only erasable TypeScript (no enums, namespaces, parameter properties), `import type` for types, `.ts` extensions in relative imports.
-- `src/domain/wall.ts` must stay identical to `app/shared/wall.ts` in `remember-me-web`; change both together with tests.
-- The server is the source of truth for prices. Never trust a price or zone sent by a client.
-- Anything that must be atomic (holds, activation, expiry) lives in SQL functions in `db/migrations`. Never edit an applied migration: add a new numbered file.
-- Tests: `TEST_DATABASE_URL=... npm test`; DB tests are skipped without it.
+## Rules that matter
+
+- **Never merge to `main` without the owner's explicit yes.** Render redeploys after green CI and runs new migrations on start against the test database; there is no rollback of a migration.
+- **Never edit an applied migration.** Add the next numbered file in `db/migrations/` (now up to `014_…`). Each file runs once, in one transaction (`src/db/migrate.ts`, table `schema_migrations`).
+- Anything that must be atomic (holds, activation, expiry, gifts, communities, numbering) lives in SQL functions in the migrations, not in TypeScript. To change such a function, `create or replace` it in a new migration.
+- The server is the source of truth for prices, zones and who may buy what. Never trust a price, zone or community sent by a client.
+- `src/domain/wall.ts`, `profile.ts`, `community.ts` are byte-identical to the web repo's `app/shared/` copies. Change both, test both.
+- Only erasable TypeScript: no enums, namespaces or parameter properties; `import type` for types; `.ts` extensions in relative imports. No build step.
+
+## Commands
+
+```bash
+npm install
+docker compose up                       # Postgres + API on :8080
+DATABASE_URL=postgres://... npm start   # migrations, then serve (npm run dev: --watch)
+npm run migrate                         # migrations only
+npm run typecheck
+TEST_DATABASE_URL=postgres://postgres@localhost:5432/postgres npm test   # DB tests are skipped without it
+```
+
+Before a PR: `npm run typecheck` and `npm test`. CI (`.github/workflows/ci.yml`) also runs the DB tests on Postgres, boots the server, does a smoke test without payments and a full sandbox purchase, and builds the Docker image. If you change an endpoint the smoke tests use, update them.
+
+## Where things are
+
+- `src/server.ts` — start: migrations, pool, story queue, sweeper (`expire_reservations()` every minute), graceful shutdown.
+- `src/app.ts` — every route (`buildApp`), CORS, `ownerOf` (the `x-owner-key` header → sha256 → `owner_of()`), short shared caches for polled endpoints (`/wall/pricing`, `/wall/recent`, `/wall/countries`).
+- `src/config.ts` — env vars: `DATABASE_URL`, `CORS_ORIGINS`, `RESERVATION_MINUTES`, `CAPTCHA_SECRET` (empty = skipped), `PAYMENT_PROVIDER` (empty = 503 `payments_unavailable`, `sandbox` = fake checkout), `API_PUBLIC_URL` / `RENDER_EXTERNAL_URL`, `FRONTEND_URL`, `STORY_SITE_LABEL`.
+- `src/domain/` — pure rules with tests: `wall.ts` (zones, prices, waves, heart, tags), `story.ts` (the 9:16 story card, SVG + sharp + bundled Inter in `assets/fonts`), `photo.ts`, `profile.ts`, `community.ts`, `country.ts`.
+- `src/stories.ts` — story-card render queue (the queue is the DB: paid frames without a card; cards kept in `frame_stories`).
+- `src/milestones.ts` — sales per zone and milestones (`wallNow`).
+- `src/geo.ts` — country by IP (fast-geoip / MaxMind GeoLite2; attribution is required before launch).
+- `src/adapters/` — `payments.ts` (only `sandbox` exists; the real provider is not chosen), `captcha.ts`, `moderation.ts` (stubs).
+- `src/routes/sandbox.ts` — fake checkout pages and `/sandbox/countries/fill` (test data). Registered only with `PAYMENT_PROVIDER=sandbox`.
+- `db/migrations/` — the schema and the SQL functions: `reserve_frame`, `activate_frame`, `release_hold`, `expire_reservations`, `assign_frame_number` (trigger), `place_heart`, `unwrap_gift`, `owner_of`, heart helpers (`is_heart_cell`, `heart_cells`, `heart_art`).
+- `test/` — `node --test`; `db.test.ts` creates a throwaway database from `TEST_DATABASE_URL`.
+
+## Data model in short
+
+- `cells (x, y)` primary key: one cell can never be sold twice. `frames` with `status` `reserved` → `active` (or `hidden` by moderation, `expired` hold). Frames are forever: hidden frames keep their cells and still count as sold.
+- The heart: 12×12 block in the centre, never sold on the site (`heart_not_for_sale`, DB constraint `frames_off_heart`); placed by hand with `place_heart(...)`.
+- `owners` (key hashes), `profiles`, `communities`, gifts on `frames` (`gift_state`, unwrap token), `frames.source` / `source_frame` (where a buyer came from: `nearby`, `community`), `photos` (bytea in Postgres, ≤ 400 KB), `reports`.
+
+After a deploy, add a few lines to the matching doc in `../docs/` and tick the item off in `../docs/backlog.md`.
+
+## Known open items
+
+- `story.ts` `ZONE_COLOR` still has the old zone colours. New ones (web `app/shared/tiers.ts`): Chambers `#CF312A`, Arteries `#4D8BFF`, Veins `#3FBF7A`, Capillaries `#C9C3C6`. Deploy only with the owner's yes.
+- Not wired: real payment provider, captcha provider, photo moderation. Before launch: story queue → BullMQ/Redis, photos and cards → object storage.
