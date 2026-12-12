@@ -3,19 +3,19 @@
 // domain/community.ts and migration 014). Few rows: sizes are counted on demand.
 import type { FastifyInstance } from 'fastify'
 import type { RouteDeps } from '../app.ts'
+import type { CommunityAnswer, CommunityRequest } from '../domain/api.ts'
 import { canFound, COMMUNITY_ABOUT_MAX, COMMUNITY_NAME_MAX, communityTextError, tidyName } from '../domain/community.ts'
 import { COMMUNITY_TABLE, type CommunityRow } from '../feeds.ts'
+import { fail } from '../http/errors.ts'
 import { FRAME_COLUMNS, frameView, type FrameRow } from '../http/frames.ts'
 import { ownerOf } from '../http/owner.ts'
 import { idParams } from '../http/schemas.ts'
-
-interface CommunityBody { frameId: number; name: string; description?: string }
 
 export async function communityRoutes(app: FastifyInstance, { config, db, feeds }: RouteDeps) {
   const toFrame = frameView(config.publicUrl)
 
   /** The plate of a community: its text, size, place in the top and its head. */
-  async function communityView(id: number | string) {
+  async function communityView(id: number | string): Promise<CommunityAnswer | null> {
     const { rows } = await db.query<CommunityRow>(`select * from (${COMMUNITY_TABLE}) r where id = $1`, [id])
     const c = rows[0]
     if (!c) return null
@@ -26,7 +26,7 @@ export async function communityRoutes(app: FastifyInstance, { config, db, feeds 
        where f.id = $1 and not (f.id = any(p.hidden))`, [c.head_frame],
     )
     return {
-      id: Number(c.id), name: c.name, description: c.description, createdAt: c.created_at,
+      id: Number(c.id), name: c.name, description: c.description, createdAt: c.created_at.toISOString(),
       members: Number(c.members), place: Number(c.place), of: Number(c.total),
       head: toFrame(head[0]!), headHandle: prof[0]?.handle ?? null,
     }
@@ -46,14 +46,14 @@ export async function communityRoutes(app: FastifyInstance, { config, db, feeds 
 
   app.get<{ Params: { id: number } }>('/communities/:id', { schema: { params: idParams } }, async (req, reply) => {
     const view = await communityView(req.params.id)
-    if (!view) return reply.code(404).send({ error: 'community_not_found' })
+    if (!view) return reply.code(404).send(fail('community_not_found'))
     reply.header('cache-control', 'public, max-age=15')
     return view
   })
 
   // Name a community, or rename it: only the head frame's owner, and naming
   // only once more than 8 people settled round it. Members can't head one.
-  app.put<{ Body: CommunityBody }>('/me/communities', {
+  app.put<{ Body: CommunityRequest }>('/me/communities', {
     schema: {
       body: {
         type: 'object',
@@ -69,18 +69,18 @@ export async function communityRoutes(app: FastifyInstance, { config, db, feeds 
   }, async (req, reply) => {
     reply.header('cache-control', 'private, no-store')
     const owner = await ownerOf(db, req)
-    if (!owner) return reply.code(401).send({ error: 'owner_key_required' })
+    if (!owner) return reply.code(401).send(fail('owner_key_required'))
     const b = req.body
     const { rows: own } = await db.query<{ owner_id: string | null; community_root: string | null; status: string }>(
       'select owner_id, community_root, status from frames where id = $1', [b.frameId],
     )
     const f = own[0]
-    if (!f || f.status !== 'active' || f.owner_id !== owner) return reply.code(403).send({ error: 'not_your_frame' })
-    if (f.community_root) return reply.code(422).send({ error: 'in_a_community' })
+    if (!f || f.status !== 'active' || f.owner_id !== owner) return reply.code(403).send(fail('not_your_frame'))
+    if (f.community_root) return reply.code(422).send(fail('in_a_community'))
     const name = tidyName(b.name)
     const about = (b.description ?? '').trim()
     const textError = communityTextError(name, about)
-    if (textError) return reply.code(422).send({ error: textError })
+    if (textError) return reply.code(422).send(fail(textError))
 
     let id: string
     try {
@@ -93,7 +93,7 @@ export async function communityRoutes(app: FastifyInstance, { config, db, feeds 
       } else {
         const { rows: size } = await db.query<{ n: number }>('select group_size($1) as n', [b.frameId])
         const members = size[0]?.n ?? 0
-        if (!canFound(members)) return reply.code(422).send({ error: 'too_few_members', members })
+        if (!canFound(members)) return reply.code(422).send(fail('too_few_members', { members }))
         const { rows } = await db.query<{ id: string }>(
           'insert into communities (head_frame, name, description) values ($1, $2, $3) returning id', [b.frameId, name, about],
         )
@@ -101,8 +101,8 @@ export async function communityRoutes(app: FastifyInstance, { config, db, feeds 
       }
     } catch (err) {
       const e = err as { code?: string; constraint?: string }
-      if (e.code === '23505' && e.constraint === 'communities_name_key') return reply.code(409).send({ error: 'community_name_taken' })
-      if (e.code === '23505' && e.constraint === 'communities_head_frame_key') return reply.code(409).send({ error: 'community_exists' })
+      if (e.code === '23505' && e.constraint === 'communities_name_key') return reply.code(409).send(fail('community_name_taken'))
+      if (e.code === '23505' && e.constraint === 'communities_head_frame_key') return reply.code(409).send(fail('community_exists'))
       throw err
     }
     top.clear()

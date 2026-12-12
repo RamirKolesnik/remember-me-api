@@ -5,6 +5,7 @@
 // Used by the single endpoints (/wall/pricing, /wall/recent, ...) and by
 // /wall/live, which answers them all in one request.
 import type pg from 'pg'
+import type { CommunityTop, CountryStats, FramesAnswer, PricingAnswer, UnwrappedAnswer } from './domain/api.ts'
 import { rankCountries } from './domain/country.ts'
 import { pricing } from './domain/wall.ts'
 import { cached, type Cached } from './http/cache.ts'
@@ -41,7 +42,7 @@ export function feeds(db: pg.Pool, publicUrl: string) {
   // Where prices and waves stand. The site works the rest out with the same
   // rules (wall.ts): current price, next price, frames left at this price,
   // which waves are open and how close the next one is.
-  async function pricingView() {
+  async function pricingView(): Promise<PricingAnswer> {
     const { sold, milestones } = await wall()
     const p = pricing(sold)
     return {
@@ -64,12 +65,12 @@ export function feeds(db: pg.Pool, publicUrl: string) {
      where status = 'active' and number is not null
      order by number desc limit $1`,
     [limit],
-  ).then(({ rows }) => ({ frames: rows.map(toFrame) })))
+  ).then(({ rows }): FramesAnswer => ({ frames: rows.map(toFrame) })))
 
   // Gifts unwrapped since a moment (ms since epoch), so a gift box turns into
   // its recipient's frame without a reload. Answers with the server's clock,
   // to pass back as the next `since`.
-  async function unwrapped(since: number) {
+  async function unwrapped(since: number): Promise<UnwrappedAnswer> {
     const now = Date.now()
     const { rows } = await db.query<FrameRow>(
       `select ${FRAME_COLUMNS} from frames
@@ -83,12 +84,12 @@ export function feeds(db: pg.Pool, publicUrl: string) {
   // Where buyers come from: live frames per country, most first.
   const countries = cached(COUNTRIES_TTL_MS, () => db.query<{ country: string | null; n: string }>(
     `select country, count(*) as n from frames where status = 'active' group by country`,
-  ).then(({ rows }) => rankCountries(rows.map((r) => ({ country: r.country, n: Number(r.n) })))))
+  ).then(({ rows }): CountryStats => rankCountries(rows.map((r) => ({ country: r.country, n: Number(r.n) })))))
 
   // The communities' top: most members first.
   const communityTop = cached(TOP_TTL_MS, (limit: number) =>
     db.query<CommunityRow>(`${COMMUNITY_TABLE} order by place, created_at, id limit $1`, [limit])
-      .then(({ rows }) => ({
+      .then(({ rows }): CommunityTop => ({
         total: rows[0] ? Number(rows[0].total) : 0,
         communities: rows.map((c) => ({
           id: Number(c.id), name: c.name, members: Number(c.members), place: Number(c.place),

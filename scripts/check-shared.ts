@@ -51,6 +51,7 @@ const CHECKS: Check[] = [
   { name: 'wall.ts', web: 'app/shared/wall.ts', api: 'src/domain/wall.ts' },
   { name: 'profile.ts', web: 'app/shared/profile.ts', api: 'src/domain/profile.ts' },
   { name: 'community.ts', web: 'app/shared/community.ts', api: 'src/domain/community.ts' },
+  { name: 'api.ts', web: 'app/shared/api.ts', api: 'src/domain/api.ts' },
   { name: 'check-shared.ts', web: 'scripts/check-shared.ts', api: 'scripts/check-shared.ts' },
   {
     name: 'tag colours',

@@ -1,6 +1,8 @@
 // One frame: its card (by id or by number), its story picture, reports.
 import type { FastifyInstance } from 'fastify'
 import type { RouteDeps } from '../app.ts'
+import type { ApiFrameCard } from '../domain/api.ts'
+import { fail } from '../http/errors.ts'
 import { FRAME_COLUMNS, frameView, type FrameRow } from '../http/frames.ts'
 import { idParams } from '../http/schemas.ts'
 
@@ -11,8 +13,8 @@ export async function frameRoutes(app: FastifyInstance, { config, db, stories }:
     const { rows } = await db.query<FrameRow>(
       `select ${FRAME_COLUMNS} from frames where id = $1 and status = 'active'`, [req.params.id],
     )
-    if (!rows[0]) return reply.code(404).send({ error: 'not_found' })
-    return { ...toFrame(rows[0]), storyUrl: `${config.publicUrl}/frames/${rows[0].id}/story.jpg` }
+    if (!rows[0]) return reply.code(404).send(fail('not_found'))
+    return { ...toFrame(rows[0]), storyUrl: `${config.publicUrl}/frames/${rows[0].id}/story.jpg` } satisfies ApiFrameCard
   })
 
   // Frames as people know them: by the number on their story card ("#4,812").
@@ -22,8 +24,8 @@ export async function frameRoutes(app: FastifyInstance, { config, db, stories }:
     const { rows } = await db.query<FrameRow>(
       `select ${FRAME_COLUMNS} from frames where number = $1 and status = 'active'`, [req.params.number],
     )
-    if (!rows[0]) return reply.code(404).send({ error: 'not_found' })
-    return { ...toFrame(rows[0]), storyUrl: `${config.publicUrl}/frames/${rows[0].id}/story.jpg` }
+    if (!rows[0]) return reply.code(404).send(fail('not_found'))
+    return { ...toFrame(rows[0]), storyUrl: `${config.publicUrl}/frames/${rows[0].id}/story.jpg` } satisfies ApiFrameCard
   })
 
   // The 9:16 story card. Frames never change, so the picture can be cached for good.
@@ -33,11 +35,11 @@ export async function frameRoutes(app: FastifyInstance, { config, db, stories }:
       story = await stories.get(req.params.id)
     } catch (err) {
       if ((err as Error).message === 'story_busy') {
-        return reply.code(503).header('retry-after', '2').send({ error: 'busy' })
+        return reply.code(503).header('retry-after', '2').send(fail('busy'))
       }
       throw err
     }
-    if (!story) return reply.code(404).send({ error: 'not_found' })
+    if (!story) return reply.code(404).send(fail('not_found'))
     // Short public cache: an admin may still hide the frame.
     reply.header('cache-control', 'public, max-age=3600')
     reply.header('x-content-type-options', 'nosniff')
@@ -60,7 +62,7 @@ export async function frameRoutes(app: FastifyInstance, { config, db, stories }:
        select id, $2, $3 from frames where id = $1 and status = 'active'`,
       [req.params.id, req.body?.reason ?? '', req.ip],
     )
-    if (!rowCount) return reply.code(404).send({ error: 'not_found' })
+    if (!rowCount) return reply.code(404).send(fail('not_found'))
     return reply.code(202).send({ ok: true })
   })
 }
