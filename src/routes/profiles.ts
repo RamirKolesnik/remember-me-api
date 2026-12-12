@@ -18,8 +18,8 @@ const PROFILE_COLUMNS = 'owner_id, handle, name, bio, photo_frame, hidden, creat
 
 const handleParams = { type: 'object', properties: { handle: { type: 'string', pattern: '^@?[A-Za-z0-9_]{1,40}$' } } }
 
-export async function profileRoutes(app: FastifyInstance, { config, db }: RouteDeps) {
-  const toFrame = frameView(config.publicUrl)
+export async function profileRoutes(app: FastifyInstance, { config, db, photoBase }: RouteDeps) {
+  const toFrame = frameView(photoBase)
 
   /** What a profile page shows. Gifts given are days only: never which frame they became. */
   async function profileView(p: ProfileRow): Promise<ApiProfile> {
@@ -40,7 +40,7 @@ export async function profileRoutes(app: FastifyInstance, { config, db }: RouteD
       handle: p.handle,
       name: p.name,
       bio: p.bio,
-      photoUrl: face?.photo_key ? photoUrl(config.publicUrl, face.photo_key) : null,
+      photoUrl: face?.photo_key ? photoUrl(photoBase, face.photo_key) : null,
       createdAt: p.created_at.toISOString(),
       // Oldest first. beatAt: when the frame became the owner's (paid, or unwrapped for a gift).
       frames: frames.map((r) => ({ ...toFrame(r), beatAt: r.beat_at ? r.beat_at.toISOString() : null })),

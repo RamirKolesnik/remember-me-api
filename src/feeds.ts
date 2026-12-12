@@ -33,8 +33,8 @@ export const COMMUNITY_TABLE = `
     from communities c join frames h on h.id = c.head_frame and h.status = 'active'
   ) t`
 
-export function feeds(db: pg.Pool, publicUrl: string) {
-  const toFrame = frameView(publicUrl)
+export function feeds(db: pg.Pool, photoBase: string) {
+  const toFrame = frameView(photoBase)
 
   /** Sales per zone and milestones: /wall/pricing and every /price. */
   const wall: Cached<void, WallNow> = cached(PRICING_TTL_MS, () => wallNow(db))
@@ -95,7 +95,7 @@ export function feeds(db: pg.Pool, publicUrl: string) {
           id: Number(c.id), name: c.name, members: Number(c.members), place: Number(c.place),
           head: {
             id: Number(c.head_frame), number: c.head_number, name: c.head_name,
-            photoUrl: c.head_photo ? photoUrl(publicUrl, c.head_photo) : null,
+            photoUrl: c.head_photo ? photoUrl(photoBase, c.head_photo) : null,
           },
         })),
       })))

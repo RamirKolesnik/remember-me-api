@@ -8,8 +8,8 @@ import { fail } from '../http/errors.ts'
 import { FRAME_COLUMNS, frameView, type FrameRow } from '../http/frames.ts'
 import { ownerOf } from '../http/owner.ts'
 
-export async function meRoutes(app: FastifyInstance, { config, db }: RouteDeps) {
-  const toFrame = frameView(config.publicUrl)
+export async function meRoutes(app: FastifyInstance, { config, db, photoBase }: RouteDeps) {
+  const toFrame = frameView(photoBase)
 
   // The visitor's own country, so the site can offer "Your country" in the
   // country search. Worked out per request; nothing is stored.
