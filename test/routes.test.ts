@@ -12,6 +12,8 @@ import { createCaptcha } from '../src/adapters/captcha.ts'
 import { createModerator } from '../src/adapters/moderation.ts'
 import { createPayments } from '../src/adapters/payments.ts'
 import { migrate } from '../src/db/migrate.ts'
+import type { ObjectStore } from '../src/adapters/storage.ts'
+import { moveToStore } from '../src/moveToStore.ts'
 import { OWNER_HEADER } from '../src/http/owner.ts'
 import { createStories, type Stories } from '../src/stories.ts'
 
@@ -37,13 +39,13 @@ let shop: FastifyInstance
 function configOf(url: string, paymentProvider: string): Config {
   return {
     port: 0, host: '127.0.0.1', databaseUrl: url, corsOrigins: ['http://localhost:3000'],
-    reservationMinutes: 15, captchaSecret: '', paymentProvider, publicUrl: API, frontendUrl: SITE, storySiteLabel: 'test',
+    reservationMinutes: 15, captchaSecret: '', paymentProvider, publicUrl: API, frontendUrl: SITE, storySiteLabel: 'test', storage: null,
   }
 }
 
-async function appOf(url: string, paymentProvider: string): Promise<FastifyInstance> {
+async function appOf(url: string, paymentProvider: string, store: ObjectStore | null = null, stories_ = stories): Promise<FastifyInstance> {
   return buildApp({
-    config: configOf(url, paymentProvider), db, stories,
+    config: configOf(url, paymentProvider), db, stories: stories_, store,
     captcha: createCaptcha('', { warn() {} }),
     payments: createPayments(paymentProvider, API),
     moderator: createModerator(),
@@ -61,7 +63,7 @@ before(async () => {
   const url = u.toString()
   await migrate(url)
   db = new pg.Pool({ connectionString: url, max: 4 })
-  stories = createStories({ db, siteLabel: 'test', log: { info() {}, error() {} } })
+  stories = createStories({ db, store: null, siteLabel: 'test', log: { info() {}, error() {} } })
   bare = await appOf(url, '')
   shop = await appOf(url, 'sandbox')
 })
@@ -128,7 +130,7 @@ let gift = 0
 let giftToken = ''
 
 test('health', { skip }, async () => {
-  assert.deepEqual(await json(bare, '/health'), { ok: true, payments: 'none', moderation: 'none' })
+  assert.deepEqual(await json(bare, '/health'), { ok: true, payments: 'none', moderation: 'none', storage: 'db' })
   assert.equal((await json(shop, '/health')).payments, 'sandbox')
 })
 
@@ -437,4 +439,69 @@ test('payment webhook: refused without a provider, ignored by the sandbox', { sk
   const res = await hook(shop)
   assert.equal(res.statusCode, 200)
   assert.deepEqual(res.json(), { ok: true })
+})
+
+/** A bucket in memory, read by browsers at CDN. */
+const CDN = 'https://cdn.test'
+function memoryStore() {
+  const objects = new Map<string, { data: Buffer; mime: string; cacheControl: string }>()
+  const reads: string[] = []
+  const store: ObjectStore = {
+    url: (key) => `${CDN}/${key}`,
+    async put(key, data, opts) { objects.set(key, { data, ...opts }) },
+    async get(key) { reads.push(key); return objects.get(key)?.data ?? null },
+  }
+  return { store, objects, reads }
+}
+
+test('object storage: old bytes move to the bucket, new ones go straight there', { skip }, async () => {
+  const mem = memoryStore()
+  const cloudStories = createStories({ db, store: mem.store, siteLabel: 'test', log: { info() {}, error() {} } })
+  const cloud = await appOf(String(db.options.connectionString), 'sandbox', mem.store, cloudStories)
+  try {
+    assert.equal((await json(cloud, '/health')).storage, 's3')
+    // What was in Postgres moves; a second run finds nothing left.
+    const moved = await moveToStore(db, mem.store)
+    assert.ok(moved.photos >= 1 && moved.stories >= 1, JSON.stringify(moved))
+    assert.deepEqual(await moveToStore(db, mem.store), { photos: 0, stories: 0 })
+    assert.equal((await db.query('select 1 from photos where data is not null')).rowCount, 0)
+    assert.equal(mem.objects.get(`photos/${photoKey}`)?.mime, 'image/png')
+    assert.match(String(mem.objects.get(`photos/${photoKey}`)?.cacheControl), /immutable/)
+
+    // Links point at the bucket; old API links redirect there.
+    assert.equal((await json(cloud, `/frames/${first}`)).photoUrl, `${CDN}/photos/${photoKey}`)
+    assert.equal((await json(cloud, '/wall/cells')).photoBase, `${CDN}/photos/`)
+    const old = await get(cloud, `/photos/${photoKey}`)
+    assert.equal(old.statusCode, 301)
+    assert.equal(old.headers.location, `${CDN}/photos/${photoKey}`)
+    assert.equal((await get(cloud, '/photos/AAAAAAAAAAAAAAAA')).statusCode, 404)
+
+    // A new photo: bytes in the bucket, only the row in Postgres.
+    const up = await call(cloud, 'POST', '/photos', { body: { dataUrl: PNG } })
+    assert.equal(up.statusCode, 201, up.body)
+    const key = up.json().photoKey
+    assert.equal(up.json().url, `${CDN}/photos/${key}`)
+    assert.ok(mem.objects.has(`photos/${key}`))
+    assert.equal((await db.query('select data from photos where id = $1', [key])).rows[0].data, null)
+
+    // Story cards: the moved one redirects to the bucket.
+    const moved1 = await get(cloud, `/frames/${first}/story.jpg`)
+    assert.equal(moved1.statusCode, 302)
+    assert.match(String(moved1.headers.location), new RegExp(`^${CDN}/stories/${first}-[A-Za-z0-9_-]{12}\\.jpg$`))
+    assert.ok(isJpeg(mem.objects.get(String(moved1.headers.location).slice(CDN.length + 1))!.data))
+    // Drawn again: the photo is read from the bucket, the card gets a new name there.
+    await db.query('delete from frame_stories where frame_id = $1', [gift])
+    const fresh = await get(cloud, `/frames/${gift}/story.jpg`)
+    assert.equal(fresh.statusCode, 200)
+    assert.ok(isJpeg(fresh.rawPayload))
+    assert.ok(mem.reads.includes(`photos/${photoKey}`), 'the gift photo came from the bucket')
+    const again = await get(cloud, `/frames/${gift}/story.jpg`)
+    assert.equal(again.statusCode, 302)
+    assert.notEqual(again.headers.location, moved1.headers.location)
+    // An unknown frame: still nothing.
+    assert.equal((await get(cloud, '/frames/999999/story.jpg')).statusCode, 404)
+  } finally {
+    await cloudStories.idle()
+    await cloud.close()
+  }
 })

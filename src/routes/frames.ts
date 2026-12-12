@@ -6,8 +6,8 @@ import { fail } from '../http/errors.ts'
 import { FRAME_COLUMNS, frameView, type FrameRow } from '../http/frames.ts'
 import { idParams } from '../http/schemas.ts'
 
-export async function frameRoutes(app: FastifyInstance, { config, db, stories }: RouteDeps) {
-  const toFrame = frameView(config.publicUrl)
+export async function frameRoutes(app: FastifyInstance, { config, db, photoBase, stories }: RouteDeps) {
+  const toFrame = frameView(photoBase)
 
   app.get<{ Params: { id: number } }>('/frames/:id', { schema: { params: idParams } }, async (req, reply) => {
     const { rows } = await db.query<FrameRow>(
@@ -42,6 +42,8 @@ export async function frameRoutes(app: FastifyInstance, { config, db, stories }:
     if (!story) return reply.code(404).send(fail('not_found'))
     // Short public cache: an admin may still hide the frame.
     reply.header('cache-control', 'public, max-age=3600')
+    // In the bucket: the browser fetches it from there (the bucket must allow the site's origin, see README).
+    if ('url' in story) return reply.redirect(story.url, 302)
     reply.header('x-content-type-options', 'nosniff')
     reply.header('content-disposition', `inline; filename="remember-me-${req.params.id}.jpg"`)
     return reply.type(story.mime).send(story.data)

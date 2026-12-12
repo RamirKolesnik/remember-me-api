@@ -5,6 +5,7 @@ import type { Config } from './config.ts'
 import type { CaptchaVerifier } from './adapters/captcha.ts'
 import type { PaymentProvider } from './adapters/payments.ts'
 import type { Moderator } from './adapters/moderation.ts'
+import { photoObject, type ObjectStore } from './adapters/storage.ts'
 import type { Stories } from './stories.ts'
 import { feeds, type Feeds } from './feeds.ts'
 import { communityRoutes } from './routes/communities.ts'
@@ -24,27 +25,32 @@ export type Deps = {
   payments: PaymentProvider
   moderator: Moderator
   stories: Stories
+  /** null: photos and story cards stay in Postgres and the API serves them. */
+  store: ObjectStore | null
 }
 
 /** What every route plugin gets: the deps, plus answers shared between plugins. */
 export type RouteDeps = Deps & {
   /** What open walls poll (prices, newest frames, countries, communities' top), shared a few seconds. */
   feeds: Feeds
+  /** A photo's link is this plus its key: the bucket's public address, or /photos/ on this API. */
+  photoBase: string
 }
 
 /** logger: false keeps tests quiet. */
 export async function buildApp(deps: Deps, opts: { logger?: boolean } = {}): Promise<FastifyInstance> {
-  const { config, db, payments, moderator, stories } = deps
+  const { config, db, payments, moderator, stories, store } = deps
   const app = Fastify({ logger: opts.logger ?? true, trustProxy: true, bodyLimit: 64 * 1024 })
   // PUT and DELETE: the owner's profile.
   await app.register(cors, { origin: config.corsOrigins, methods: ['GET', 'HEAD', 'POST', 'PUT', 'DELETE'] })
 
   app.get('/health', async () => {
     await db.query('select 1')
-    return { ok: true, payments: payments.name, moderation: moderator.name }
+    return { ok: true, payments: payments.name, moderation: moderator.name, storage: store ? 's3' : 'db' }
   })
 
-  const routeDeps: RouteDeps = { ...deps, feeds: feeds(db, config.publicUrl) }
+  const photoBase = store ? store.url(photoObject('')) : `${config.publicUrl}/photos/`
+  const routeDeps: RouteDeps = { ...deps, photoBase, feeds: feeds(db, photoBase) }
   for (const routes of [
     wallRoutes, frameRoutes, photoRoutes, reservationRoutes, meRoutes, profileRoutes, communityRoutes, giftRoutes,
   ]) {

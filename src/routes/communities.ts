@@ -11,8 +11,8 @@ import { FRAME_COLUMNS, frameView, type FrameRow } from '../http/frames.ts'
 import { ownerOf } from '../http/owner.ts'
 import { idParams } from '../http/schemas.ts'
 
-export async function communityRoutes(app: FastifyInstance, { config, db, feeds }: RouteDeps) {
-  const toFrame = frameView(config.publicUrl)
+export async function communityRoutes(app: FastifyInstance, { config, db, photoBase, feeds }: RouteDeps) {
+  const toFrame = frameView(photoBase)
 
   /** The plate of a community: its text, size, place in the top and its head. */
   async function communityView(id: number | string): Promise<CommunityAnswer | null> {

@@ -12,8 +12,8 @@ import { captchaSchema, photoKeySchema } from '../http/schemas.ts'
 const GIFT_TOKEN = '^[A-Za-z0-9_-]{32,64}$'
 const tokenParams = { type: 'object', properties: { token: { type: 'string', pattern: GIFT_TOKEN } } }
 
-export async function giftRoutes(app: FastifyInstance, { config, db, captcha, stories }: RouteDeps) {
-  const toFrame = frameView(config.publicUrl)
+export async function giftRoutes(app: FastifyInstance, { config, db, photoBase, captcha, stories }: RouteDeps) {
+  const toFrame = frameView(photoBase)
 
   // What the gift link opens: the paid spot, wrapped or already unwrapped.
   app.get<{ Params: { token: string } }>('/gifts/:token', { schema: { params: tokenParams } }, async (req, reply) => {

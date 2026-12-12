@@ -1,21 +1,25 @@
 // Story cards: rendered after a frame goes live, stored, and served from
-// GET /frames/:id/story.jpg. A card that isn't ready yet is rendered on request.
+// GET /frames/:id/story.jpg (with object storage: a redirect to the bucket).
+// A card that isn't ready yet is rendered on request.
 //
 // The queue is the database itself (paid frames without a card), so nothing is
 // lost when the server restarts. It moves to BullMQ with Redis before launch.
 import type pg from 'pg'
+import { newStoryObject, OBJECT_CACHE, photoObject, type ObjectStore } from './adapters/storage.ts'
 import { renderStory, STORY_MIME } from './domain/story.ts'
 import { tagsOf } from './domain/wall.ts'
 import { wallNow } from './milestones.ts'
 
 export interface Stories {
-  /** The card of an active frame, or null if there is no such frame. */
-  get(id: number): Promise<{ mime: string; data: Buffer } | null>
+  /** The card of an active frame (its bytes, or where the bucket serves it), or null if there is no such frame. */
+  get(id: number): Promise<StoryCard | null>
   /** Render cards of newly paid frames in the background. */
   kick(): void
   /** Wait for the background run to finish (shutdown and tests). */
   idle(): Promise<void>
 }
+
+export type StoryCard = { mime: string; data: Buffer } | { url: string }
 
 interface Logger {
   info(obj: object, msg: string): void
@@ -30,6 +34,8 @@ interface StoryRow {
   size: number
   zone: number
   name: string
+  photo_key: string | null
+  /** null with a photo_key: the photo is in the bucket. */
   photo: Buffer | null
 }
 
@@ -38,8 +44,10 @@ export function siteLabelOf(frontendUrl: string): string {
   return frontendUrl.replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/+$/, '')
 }
 
-export function createStories(opts: { db: pg.Pool; siteLabel: string; log: Logger; maxConcurrent?: number }): Stories {
-  const { db, siteLabel, log } = opts
+export function createStories(opts: {
+  db: pg.Pool; store: ObjectStore | null; siteLabel: string; log: Logger; maxConcurrent?: number
+}): Stories {
+  const { db, store, siteLabel, log } = opts
   const maxConcurrent = opts.maxConcurrent ?? 4
   const inflight = new Map<number, Promise<Buffer | null>>()
   let run: Promise<void> | null = null
@@ -47,7 +55,7 @@ export function createStories(opts: { db: pg.Pool; siteLabel: string; log: Logge
 
   async function render(id: number): Promise<Buffer | null> {
     const { rows } = await db.query<StoryRow>(
-      `select f.id, f.number, f.x, f.y, f.size, f.zone, f.name, p.data as photo
+      `select f.id, f.number, f.x, f.y, f.size, f.zone, f.name, f.photo_key, p.data as photo
        from frames f left join photos p on p.id = f.photo_key
        where f.id = $1 and f.status = 'active' and f.gift_state is distinct from 'wrapped'`, [id],
     )
@@ -56,14 +64,17 @@ export function createStories(opts: { db: pg.Pool; siteLabel: string; log: Logge
     // Fresh milestones, so the frame that was first in its zone or took the last spot gets its tag.
     const { milestones } = await wallNow(db)
     const tags = tagsOf({ number: r.number, x: r.x, y: r.y, size: r.size }, milestones)
+    const photo = r.photo ?? (r.photo_key && store ? await store.get(photoObject(r.photo_key)) : null)
     const data = await renderStory({
       tags,
       id: Number(r.id), number: r.number, x: r.x, y: r.y, size: r.size, zone: r.zone, name: r.name,
-      photo: r.photo, siteLabel,
+      photo, siteLabel,
     })
+    const objectKey = store ? newStoryObject(id) : null
+    if (objectKey) await store!.put(objectKey, data, { mime: STORY_MIME, cacheControl: OBJECT_CACHE })
     await db.query(
-      'insert into frame_stories (frame_id, mime, data) values ($1, $2, $3) on conflict (frame_id) do nothing',
-      [id, STORY_MIME, data],
+      'insert into frame_stories (frame_id, mime, data, object_key) values ($1, $2, $3, $4) on conflict (frame_id) do nothing',
+      [id, STORY_MIME, objectKey ? null : data, objectKey],
     )
     return data
   }
@@ -106,13 +117,17 @@ export function createStories(opts: { db: pg.Pool; siteLabel: string; log: Logge
 
   return {
     async get(id) {
-      const { rows } = await db.query<{ mime: string; data: Buffer; status: string; gift_state: string | null }>(
-        `select s.mime, s.data, f.status, f.gift_state from frames f left join frame_stories s on s.frame_id = f.id where f.id = $1`, [id],
+      const { rows } = await db.query<{
+        mime: string | null; data: Buffer | null; object_key: string | null; status: string; gift_state: string | null
+      }>(
+        `select s.mime, s.data, s.object_key, f.status, f.gift_state
+         from frames f left join frame_stories s on s.frame_id = f.id where f.id = $1`, [id],
       )
       const r = rows[0]
       // A wrapped gift has no card until its recipient names it.
       if (!r || r.status !== 'active' || r.gift_state === 'wrapped') return null
-      if (r.data) return { mime: r.mime, data: r.data }
+      if (r.data && r.mime) return { mime: r.mime, data: r.data }
+      if (r.object_key && store) return { url: store.url(r.object_key) }
       if (!inflight.has(id) && inflight.size >= maxConcurrent) throw new Error('story_busy')
       const data = await renderOnce(id)
       return data ? { mime: STORY_MIME, data } : null

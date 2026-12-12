@@ -25,9 +25,9 @@ export interface CellRow {
 const GIFT_CODE = { wrapped: 1, unwrapped: 2 } as const
 
 /** Live frames as columns (see CellsAnswer): a fraction of the JSON of /wall/frames. */
-export function cellsView(publicUrl: string, rows: CellRow[]): CellsAnswer {
+export function cellsView(photoBase: string, rows: CellRow[]): CellsAnswer {
   const a: CellsAnswer = {
-    photoBase: photoUrl(publicUrl, ''),
+    photoBase,
     id: [], number: [], x: [], y: [], size: [], name: [], photo: [], country: [], gift: [], community: [],
     paidBase: 0, paid: [],
   }
@@ -52,8 +52,8 @@ export function cellsView(publicUrl: string, rows: CellRow[]): CellsAnswer {
   return a
 }
 
-export async function wallRoutes(app: FastifyInstance, { config, db, feeds }: RouteDeps) {
-  const toFrame = frameView(config.publicUrl)
+export async function wallRoutes(app: FastifyInstance, { config, db, photoBase, feeds }: RouteDeps) {
+  const toFrame = frameView(photoBase)
 
   app.get('/wall/stats', async () => {
     const { rows } = await db.query<{ frames: string; cells: string }>(
@@ -73,7 +73,7 @@ export async function wallRoutes(app: FastifyInstance, { config, db, feeds }: Ro
       `select id, number, x, y, size, name, photo_key, country, gift_state, paid_at, community
        from frames where status = 'active' order by id`,
     )
-    return cellsView(config.publicUrl, rows)
+    return cellsView(photoBase, rows)
   })
   app.get('/wall/cells', async (_req, reply) => {
     const body = await cells()

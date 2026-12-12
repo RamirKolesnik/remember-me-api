@@ -9,7 +9,7 @@ const row = (over: Partial<CellRow>): CellRow => ({
 })
 
 test('cellsView: frames as columns', () => {
-  const a = cellsView('http://api.test', [
+  const a = cellsView('http://api.test/photos/', [
     row({}),
     row({ id: '7', number: 2, x: 30, y: 40, size: 2, name: 'Bo Li', photo_key: 'abc', country: 'DE', gift_state: 'unwrapped', community: '3', paid_at: new Date('2026-12-01T11:00:00Z') }),
     row({ id: '9', paid_at: null }),
@@ -24,7 +24,7 @@ test('cellsView: frames as columns', () => {
 })
 
 test('cellsView: a wrapped gift has no name yet', () => {
-  const a = cellsView('http://api.test', [row({ name: 'Secret', gift_state: 'wrapped' })])
+  const a = cellsView('http://api.test/photos/', [row({ name: 'Secret', gift_state: 'wrapped' })])
   assert.deepEqual(a.name, [''])
   assert.deepEqual(a.gift, [1])
 })

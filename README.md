@@ -52,7 +52,31 @@ Every frame that goes live gets a number (`I'm #4,812 on the wall. Forever.`), h
 
 `src/domain/story.ts` draws the 9:16 card with sharp: the photo (or initials), name, caption, cell and zone. Both templates are the dark Living Wall; the heart's card glows red. Text is set with the bundled Inter font (`assets/fonts`, SIL OFL), so cards look the same on every server.
 
-After a payment the server renders the card in the background and keeps it in `frame_stories`. A card that isn't ready yet is rendered when someone asks for it. The queue is the database (paid frames with no card), so a restart loses nothing; it moves to BullMQ with Redis, and the pictures to object storage, before launch. `STORY_SITE_LABEL` sets the site name printed on the card (default: `FRONTEND_URL` without the scheme).
+After a payment the server renders the card in the background and keeps it in `frame_stories`. A card that isn't ready yet is rendered when someone asks for it. The queue is the database (paid frames with no card), so a restart loses nothing; it may move to BullMQ with Redis later. With object storage on (below) cards go to the bucket and `/frames/:id/story.jpg` redirects there. `STORY_SITE_LABEL` sets the site name printed on the card (default: `FRONTEND_URL` without the scheme).
+
+## Photos and story cards: object storage
+
+Without `STORAGE` the bytes stay in Postgres (`photos.data`, `frame_stories.data`) and the API serves them: that is how local runs, tests and CI work.
+
+With `STORAGE=s3` they go to an S3-compatible bucket (Cloudflare R2) and browsers read them from its public address, not through Node:
+
+- photos: `photos/<photoKey>`; frame answers give `photoUrl` (and `/wall/cells` its `photoBase`) on `S3_PUBLIC_URL`. Old links `/photos/:key` redirect there (301).
+- story cards: `stories/<frameId>-<random>.jpg`, a new name each time a card is drawn. `storyUrl` stays on the API: it checks the frame is still live, then redirects (302).
+- Rows stay in Postgres (`data` null, `frame_stories.object_key`): they say a photo exists and which frames have a card.
+- On start the server moves whatever is still in Postgres into the bucket (`src/moveToStore.ts`), a few at a time; stopping halfway loses nothing.
+- `/health` says `"storage": "s3"` or `"db"`.
+- Hiding a frame does not delete its objects yet: photo and card names are random, but whoever has the link can still open it.
+
+| Env | |
+|---|---|
+| `STORAGE` | empty (Postgres) or `s3` |
+| `S3_ENDPOINT` | S3 API address, R2: `https://<account id>.r2.cloudflarestorage.com` |
+| `S3_BUCKET` | bucket name |
+| `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | an R2 API token with Object Read & Write on this bucket |
+| `S3_PUBLIC_URL` | where browsers read the bucket: its `r2.dev` address or a custom domain |
+| `S3_REGION` | default `auto` (right for R2) |
+
+Setting up R2: create a bucket; Settings → Public access: turn on the `r2.dev` address (or connect a domain, which also gets Cloudflare's cache); Settings → CORS policy: allow `GET` from the site's origins (`https://ramirkolesnik.github.io`, `http://localhost:3000`): the site downloads story cards with `fetch` to share them; R2 → Manage API tokens: a token with Object Read & Write on the bucket. Then put the env vars on the Render service and redeploy.
 
 ## Run locally
 
