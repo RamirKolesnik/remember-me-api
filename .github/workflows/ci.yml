@@ -35,6 +35,8 @@ jobs:
       - name: Test
         run: npm test
 
+      # The routes themselves are tested in test/routes.test.ts (app.inject()).
+      # Here: the real server starts from env vars, migrates and answers.
       - name: Smoke test without payments
         env:
           DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
@@ -43,17 +45,9 @@ jobs:
           node src/server.ts > server.log 2>&1 &
           echo $! > server.pid
           for i in $(seq 1 30); do curl -sf localhost:8080/health && break; sleep 1; done
+          curl -sf localhost:8080/health | grep -q '"payments":"none"'
           curl -sf "localhost:8080/price?x=520&y=498" | grep -q '"priceCents":2900'
-          curl -sf "localhost:8080/price?x=400&y=400&size=1" | grep -q '"priceUsd":2.99'
-          # Only the center (wave 1) is open at launch
-          curl -sf "localhost:8080/price?x=10&y=10" | grep -q '"error":"zone_closed"'
-          curl -sf "localhost:8080/wall/pricing" | grep -q '"foundersLeft":1000'
-          curl -sf "localhost:8080/wall/pricing" | grep -q '"milestones":{"firstWaveLast":null'
-          curl -sf "localhost:8080/price?x=500&y=500" | grep -q '"error":"heart_not_for_sale"'
-          curl -sf "localhost:8080/wall/stats" | grep -q '"cellsLeft":1004004'
-          curl -sf "localhost:8080/communities" | grep -q '"total":0,"communities":\[\]'
-          test "$(curl -s -o /dev/null -w '%{http_code}' localhost:8080/communities/1)" = "404"
-          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST localhost:8080/reservations -H 'content-type: application/json' -d '{"x":10,"y":10,"size":1,"name":"Ci"}')" = "503"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST localhost:8080/reservations -H 'content-type: application/json' -d '{"x":400,"y":400,"size":1,"name":"Ci"}')" = "503"
           kill "$(cat server.pid)"
 
       - name: Smoke test of a sandbox purchase
@@ -68,143 +62,15 @@ jobs:
           psql postgres://postgres:postgres@localhost:5432/postgres -c 'create database sandbox'
           node src/server.ts > sandbox.log 2>&1 &
           for i in $(seq 1 30); do curl -sf localhost:8081/health && break; sleep 1; done
-          before=$(curl -sf localhost:8081/wall/stats | node -pe 'JSON.parse(require("fs").readFileSync(0)).frames')
-          test "$before" -eq 0  # no demo frames: the wall starts empty
-          # Upload a 1x1 PNG
-          png='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
-          key=$(curl -sf -X POST localhost:8081/photos -H 'content-type: application/json' -d "{\"dataUrl\":\"$png\"}" | node -pe 'JSON.parse(require("fs").readFileSync(0)).photoKey')
-          curl -sf "localhost:8081/photos/$key" -o /dev/null
-          res=$(curl -sf -X POST localhost:8081/reservations -H 'content-type: application/json' -H 'cf-ipcountry: UZ' \
-            -d "{\"x\":400,\"y\":400,\"name\":\"Ci Buyer\",\"note\":\"hi @ci\",\"photoKey\":\"$key\"}")
+          res=$(curl -sf -X POST localhost:8081/reservations -H 'content-type: application/json' -d '{"x":400,"y":400,"name":"Ci Buyer"}')
           echo "$res"
           id=$(echo "$res" | node -pe 'JSON.parse(require("fs").readFileSync(0)).id')
-          echo "$res" | grep -q '"priceCents":299'
-          # Outer rings are not on sale yet
-          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST localhost:8081/reservations -H 'content-type: application/json' -d '{"x":10,"y":10,"name":"Early"}')" = "422"
-          # Only 1x1 frames are sold
-          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST localhost:8081/reservations -H 'content-type: application/json' -d '{"x":40,"y":40,"size":2,"name":"Big"}')" = "400"
-          # Same client, second hold: refused and pointed back to the first
-          curl -s -X POST localhost:8081/reservations -H 'content-type: application/json' \
-            -d '{"x":410,"y":410,"size":1,"name":"Again"}' | grep -q "sandbox/checkout/$id"
-          curl -sf "localhost:8081/sandbox/checkout/$id" | grep -q 'TEST PAYMENT'
+          echo "$res" | grep -q "\"checkoutUrl\":\"http://localhost:8081/sandbox/checkout/$id\""
           loc=$(curl -s -o /dev/null -w '%{redirect_url}' -X POST "localhost:8081/sandbox/checkout/$id/pay" -H 'content-type: application/x-www-form-urlencoded')
           test "$loc" = "https://example.test/site/immortalize/done?id=$id&status=paid"
           curl -sf "localhost:8081/frames/$id" | grep -q '"name":"Ci Buyer"'
-          # The paid frame has a number and a 9:16 story card
-          curl -sf "localhost:8081/frames/$id" | grep -q '"number":[0-9]'
-          num=$(curl -sf "localhost:8081/frames/$id" | sed -E 's/.*"number":([0-9]+).*/\1/')
-          curl -sf "localhost:8081/frames/by-number/$num" | grep -q "\"id\":$id,"
-          test "$(curl -s -o /dev/null -w '%{http_code}' localhost:8081/frames/by-number/999999)" = "404"
-          # The newest frame leads the "Just immortalized" feed
-          curl -sf "localhost:8081/wall/recent?limit=3" | node -e 'const b=JSON.parse(require("fs").readFileSync(0));if(b.frames.length!==1||b.frames[0].id!=='"$id"')process.exit(1)'
-          test "$(curl -s -o /dev/null -w '%{http_code}' 'localhost:8081/wall/recent?limit=500')" = "400"
-          # The buyer's country is kept and counted
-          curl -sf localhost:8081/wall/countries | grep -q '"countries":\[{"code":"UZ","count":1}\]'
-          curl -sf -X POST localhost:8081/sandbox/countries/fill | grep -q '"filled":0'
-          curl -sf "localhost:8081/frames/$id" | grep -q '"country":"UZ"'
-          curl -sf localhost:8081/me/country -H 'cf-ipcountry: DE' | grep -q '"country":"DE"'
-          curl -sf localhost:8081/me/country | grep -q '"country":null'
-          curl -sf "localhost:8081/frames/$id" | grep -q "\"storyUrl\":\"http://localhost:8081/frames/$id/story.jpg\""
           curl -sf "localhost:8081/frames/$id/story.jpg" -o story.jpg
           test "$(head -c 3 story.jpg | od -An -tx1 | tr -d ' ')" = "ffd8ff"
-          test "$(curl -s -o /dev/null -w '%{http_code}' localhost:8081/frames/999999/story.jpg)" = "404"
-          curl -sf localhost:8081/wall/pricing | grep -q '"foundersLeft":999'
-          # The first frame on the wall is the first in its zone.
-          curl -sf localhost:8081/wall/pricing | grep -q "\"first\":$num"
-          after=$(curl -sf localhost:8081/wall/stats | node -pe 'JSON.parse(require("fs").readFileSync(0)).frames')
-          test "$after" -eq $((before + 1))
-          # A gift: held and paid with the giver's key, wrapped until its link is used
-          giver=11111111-1111-4111-8111-111111111111
-          getter=22222222-2222-4222-8222-222222222222
-          test "$(curl -s -o /dev/null -w '%{http_code}' localhost:8081/me/frames)" = "401"
-          gres=$(curl -sf -X POST localhost:8081/reservations -H 'content-type: application/json' -H "x-owner-key: $giver" -H 'cf-ipcountry: UZ' -d '{"x":430,"y":430,"gift":true}')
-          gid=$(echo "$gres" | node -pe 'JSON.parse(require("fs").readFileSync(0)).id')
-          tok=$(echo "$gres" | node -pe 'JSON.parse(require("fs").readFileSync(0)).giftToken')
-          test "$(curl -s -o /dev/null -w '%{http_code}' "localhost:8081/gifts/$tok")" = "404"  # not paid yet
-          curl -sf "localhost:8081/sandbox/checkout/$gid" | grep -q 'A gift'
-          curl -s -o /dev/null -X POST "localhost:8081/sandbox/checkout/$gid/pay" -H 'content-type: application/x-www-form-urlencoded'
-          curl -sf "localhost:8081/frames/$gid" | grep -q '"name":"","note":"","photoUrl":null,"country":null'
-          curl -sf "localhost:8081/frames/$gid" | grep -q '"gift":"wrapped"'
-          curl -sf "localhost:8081/frames/$gid" | grep -q '"number":[0-9]'
-          test "$(curl -s -o /dev/null -w '%{http_code}' "localhost:8081/frames/$gid/story.jpg")" = "404"
-          curl -sf localhost:8081/me/frames -H "x-owner-key: $giver" | grep -q "\"giftToken\":\"$tok\""
-          curl -sf "localhost:8081/gifts/$tok" | grep -q '"gift":"wrapped"'
-          curl -sf -X POST "localhost:8081/gifts/$tok/unwrap" -H 'content-type: application/json' -H "x-owner-key: $getter" -H 'cf-ipcountry: BR' \
-            -d "{\"name\":\"Gift Getter\",\"note\":\"thanks\",\"photoKey\":\"$key\"}" | grep -q '"gift":"unwrapped"'
-          curl -sf "localhost:8081/frames/$gid" | grep -q '"name":"Gift Getter"'
-          curl -sf "localhost:8081/frames/$gid" | grep -q '"country":"BR"'
-          # Open walls learn about the unwrapped gift
-          curl -sf "localhost:8081/wall/unwrapped?since=$(( $(date +%s) * 1000 - 60000 ))" | grep -q "\"id\":$gid,"
-          curl -sf "localhost:8081/wall/unwrapped?since=$(( $(date +%s) * 1000 + 60000 ))" | grep -q '"frames":\[\]'
-          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST "localhost:8081/gifts/$tok/unwrap" -H 'content-type: application/json' -d '{"name":"Twice"}')" = "409"
-          curl -sf localhost:8081/me/frames -H "x-owner-key: $getter" | grep -q "\"frames\":\[{\"id\":$gid,"
-          # An opened gift leaves the giver's list: it's the recipient's now
-          curl -sf localhost:8081/me/frames -H "x-owner-key: $giver" | grep -q '"gifts":\[\]'
-          curl -sf "localhost:8081/frames/$gid/story.jpg" -o gift.jpg
-          test "$(head -c 3 gift.jpg | od -An -tx1 | tr -d ' ')" = "ffd8ff"
-          # Public profiles: opt-in, by owner key
-          test "$(curl -s -o /dev/null -w '%{http_code}' "localhost:8081/frames/$gid/profile")" = "404"
-          test "$(curl -s -o /dev/null -w '%{http_code}' localhost:8081/me/profile)" = "401"
-          curl -sf localhost:8081/me/profile -H "x-owner-key: $getter" | grep -q '"profile":null'
-          # The giver owns no frame now (the gift is the recipient's): no profile without frames
-          test "$(curl -s -o /dev/null -w '%{http_code}' -X PUT localhost:8081/me/profile -H 'content-type: application/json' -H "x-owner-key: $giver" -d '{"handle":"giver","name":"Giver"}')" = "422"
-          curl -sf localhost:8081/handles/admin | grep -q '"error":"handle_reserved"'
-          curl -sf localhost:8081/handles/getter | grep -q '"available":true'
-          test "$(curl -s -o /dev/null -w '%{http_code}' -X PUT localhost:8081/me/profile -H 'content-type: application/json' -H "x-owner-key: $getter" -d '{"handle":"getter","name":"G","bio":"see getter.com"}')" = "422"
-          test "$(curl -s -o /dev/null -w '%{http_code}' -X PUT localhost:8081/me/profile -H 'content-type: application/json' -H "x-owner-key: $getter" -d "{\"handle\":\"getter\",\"name\":\"G\",\"hiddenFrameIds\":[$gid]}")" = "422"
-          curl -sf -X PUT localhost:8081/me/profile -H 'content-type: application/json' -H "x-owner-key: $getter" \
-            -d '{"handle":"@Getter","name":"Gift Getter","bio":"hi @ci"}' | grep -q '"handle":"getter"'
-          curl -sf localhost:8081/profiles/getter | grep -q "\"frames\":\[{\"id\":$gid,"
-          curl -sf localhost:8081/profiles/@GETTER | grep -q '"bio":"hi @ci"'
-          curl -sf "localhost:8081/frames/$gid/profile" | grep -q '"handle":"getter","name":"Gift Getter","frames":1,"giftsGiven":0'
-          curl -sf localhost:8081/handles/getter | grep -q '"error":"handle_taken"'
-          curl -sf localhost:8081/handles/getter -H "x-owner-key: $getter" | grep -q '"available":true'
-          test "$(curl -s -o /dev/null -w '%{http_code}' localhost:8081/profiles/nobody_here)" = "404"
-          curl -s -o /dev/null -X OPTIONS localhost:8081/me/profile -H 'origin: http://localhost:3000' -H 'access-control-request-method: PUT' -D - | grep -qi 'access-control-allow-methods:.*PUT'
-          test "$(curl -s -o /dev/null -w '%{http_code}' -X DELETE localhost:8081/me/profile -H "x-owner-key: $getter")" = "204"
-          test "$(curl -s -o /dev/null -w '%{http_code}' "localhost:8081/frames/$gid/profile")" = "404"
-          # Communities: nine people settle round a frame through "Claim a spot nearby", then its owner names it
-          headkey=33333333-3333-4333-8333-333333333333
-          memberkey=44444444-4444-4444-8444-444444444444
-          buy() {
-            local r i
-            r=$(curl -sf -X POST localhost:8081/reservations -H 'content-type: application/json' -H "x-owner-key: $2" -d "$1")
-            i=$(echo "$r" | node -pe 'JSON.parse(require("fs").readFileSync(0)).id')
-            curl -s -o /dev/null -X POST "localhost:8081/sandbox/checkout/$i/pay" -H 'content-type: application/x-www-form-urlencoded'
-            echo "$i"
-          }
-          hid=$(buy '{"x":440,"y":440,"name":"Head"}' $headkey)
-          for c in 439,439 440,439 441,439 439,440 441,440 439,441 440,441 441,441; do
-            buy "{\"x\":${c%,*},\"y\":${c#*,},\"name\":\"N\",\"source\":\"nearby\",\"sourceFrameId\":$hid}" $memberkey > /dev/null
-          done
-          curl -sf localhost:8081/me/frames -H "x-owner-key: $headkey" | grep -q '"members":8'
-          name_it() { curl -s -o /dev/null -w '%{http_code}' -X PUT localhost:8081/me/communities -H 'content-type: application/json' -H "x-owner-key: $1" -d "$2"; }
-          test "$(name_it $headkey "{\"frameId\":$hid,\"name\":\"Ci Owls\"}")" = "422"  # 8 is not more than 8
-          # A gift next door never joins
-          buy "{\"x\":438,\"y\":440,\"gift\":true,\"source\":\"nearby\",\"sourceFrameId\":$hid}" $memberkey > /dev/null
-          curl -sf localhost:8081/me/frames -H "x-owner-key: $headkey" | grep -q '"members":8'
-          nine=$(buy "{\"x\":442,\"y\":440,\"name\":\"Ninth\",\"source\":\"nearby\",\"sourceFrameId\":$hid}" $memberkey)
-          test "$(name_it $memberkey "{\"frameId\":$hid,\"name\":\"Ci Owls\"}")" = "403"  # not the head's owner
-          test "$(name_it $memberkey "{\"frameId\":$nine,\"name\":\"Ci Owls\"}")" = "422"  # a member never heads one
-          test "$(name_it $headkey "{\"frameId\":$hid,\"name\":\"owls.com\"}")" = "422"
-          cres=$(curl -sf -X PUT localhost:8081/me/communities -H 'content-type: application/json' -H "x-owner-key: $headkey" \
-            -d "{\"frameId\":$hid,\"name\":\"  Ci   Owls \",\"description\":\"Up late\"}")
-          echo "$cres" | grep -q '"name":"Ci Owls","description":"Up late"'
-          echo "$cres" | grep -q '"members":10,"place":1,"of":1'
-          cid=$(echo "$cres" | node -pe 'JSON.parse(require("fs").readFileSync(0)).id')
-          curl -sf localhost:8081/communities | grep -q "\"total\":1,\"communities\":\[{\"id\":$cid,\"name\":\"Ci Owls\",\"members\":10"
-          curl -sf "localhost:8081/frames/$nine" | grep -q "\"community\":$cid"
-          curl -sf "localhost:8081/frames/$hid" | grep -q "\"community\":$cid"
-          curl -sf "localhost:8081/frames/$id" | grep -q '"community":null'
-          curl -sf localhost:8081/me/frames -H "x-owner-key: $headkey" | grep -q "\"communities\":\[{\"id\":$cid,\"headFrameId\":$hid"
-          # Renaming keeps it; another community can't take the name
-          curl -sf -X PUT localhost:8081/me/communities -H 'content-type: application/json' -H "x-owner-key: $headkey" \
-            -d "{\"frameId\":$hid,\"name\":\"Ci Night Owls\"}" | grep -q "\"id\":$cid,\"name\":\"Ci Night Owls\""
-          # Cancel frees the spot
-          res2=$(curl -sf -X POST localhost:8081/reservations -H 'content-type: application/json' -d '{"x":420,"y":420,"size":1,"name":"Quitter"}')
-          id2=$(echo "$res2" | node -pe 'JSON.parse(require("fs").readFileSync(0)).id')
-          curl -s -o /dev/null -X POST "localhost:8081/sandbox/checkout/$id2/cancel" -H 'content-type: application/x-www-form-urlencoded'
-          curl -sf -X POST localhost:8081/reservations -H 'content-type: application/json' -d '{"x":420,"y":420,"size":1,"name":"Next"}' | grep -q checkoutUrl
 
       - name: Server logs
         if: failure()
