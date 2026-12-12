@@ -5,7 +5,7 @@ Backend of remember.me ("The Living Wall"): frames on the wall, holds while a bu
 ## Rules that matter
 
 - **Never merge to `main` without the owner's explicit yes.** Render redeploys after green CI and runs new migrations on start against the test database; there is no rollback of a migration.
-- **Never edit an applied migration.** Add the next numbered file in `db/migrations/` (now up to `014_…`). Each file runs once, in one transaction (`src/db/migrate.ts`, table `schema_migrations`).
+- **Never edit an applied migration.** Add the next numbered file in `db/migrations/` (now up to `015_…`). Each file runs once, in one transaction (`src/db/migrate.ts`, table `schema_migrations`).
 - Anything that must be atomic (holds, activation, expiry, gifts, communities, numbering) lives in SQL functions in the migrations, not in TypeScript. To change such a function, `create or replace` it in a new migration.
 - The server is the source of truth for prices, zones and who may buy what. Never trust a price, zone or community sent by a client.
 - `src/domain/wall.ts`, `profile.ts`, `community.ts`, `api.ts` are byte-identical to the web repo's `app/shared/` copies. Change both, test both. `api.ts` is the contract: every answer is typed by it (`satisfies`, typed `frameView`), every error goes through `fail(code)` (`src/http/errors.ts`) with a code from `ApiErrorCode`; times as ISO strings.
@@ -45,7 +45,7 @@ Before a PR: `npm run typecheck` and `npm test`. CI (`.github/workflows/ci.yml`)
 
 - `cells (x, y)` primary key: one cell can never be sold twice. `frames` with `status` `reserved` → `active` (or `hidden` by moderation, `expired` hold). Frames are forever: hidden frames keep their cells and still count as sold.
 - The heart: 12×12 block in the centre, never sold on the site (`heart_not_for_sale`, DB constraint `frames_off_heart`); placed by hand with `place_heart(...)`.
-- `owners` (key hashes), `profiles`, `communities`, gifts on `frames` (`gift_state`, unwrap token), `frames.source` / `source_frame` (where a buyer came from: `nearby`, `community`), `photos` (bytea in Postgres, ≤ 400 KB), `reports`.
+- `owners` (key hashes), `profiles`, `communities`, gifts on `frames` (`gift_state`, unwrap token), `frames.source` / `source_frame` (where a buyer came from: `nearby`, `community`), `frames.community_root` (the group's head) and `frames.community` (its named community, kept by triggers from 015: read it, never set it), `photos` (bytea in Postgres, ≤ 400 KB), `reports`.
 
 After a deploy, add a few lines to the matching doc in `../docs/` and tick the item off in `../docs/backlog.md`.
 

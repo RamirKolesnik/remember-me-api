@@ -70,8 +70,7 @@ export async function wallRoutes(app: FastifyInstance, { config, db, feeds }: Ro
   // are left out; a card asks for its own (/frames/:id).
   const cells = cached(CELLS_TTL_MS, async () => {
     const { rows } = await db.query<CellRow>(
-      `select id, number, x, y, size, name, photo_key, country, gift_state, paid_at,
-         (select c.id from communities c where c.head_frame = coalesce(frames.community_root, frames.id)) as community
+      `select id, number, x, y, size, name, photo_key, country, gift_state, paid_at, community
        from frames where status = 'active' order by id`,
     )
     return cellsView(config.publicUrl, rows)
