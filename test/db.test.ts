@@ -256,6 +256,38 @@ test('a community has one head and a name no other has, whatever the case', { sk
   assert.match(sqlError(`insert into communities (head_frame, name) values (${h2}, '')`), /communities_name/)
 })
 
+const communityOf = (id: string) => sql(`select coalesce(community::text, '-') from frames where id = ${id}`)
+
+test('a frame carries its community: the head, every member, and those who join later', { skip }, () => {
+  const head = buy(760, 760, null)
+  const a = buy(761, 760, head)
+  const held = buy(760, 761, head, { pay: false })
+  const gift = buy(759, 760, head, { gift: true })
+  assert.equal(communityOf(head), '-', 'no community before it is named')
+  assert.equal(communityOf(a), '-')
+  const c = sql(`insert into communities (head_frame, name) values (${head}, 'Lanterns') returning id`)
+  assert.equal(communityOf(head), c, 'the head')
+  assert.equal(communityOf(a), c, 'a member')
+  assert.equal(communityOf(held), c, 'a member still on hold')
+  assert.equal(communityOf(gift), '-', 'a gift never joins')
+  const b = buy(762, 761, a)
+  assert.equal(communityOf(b), c, 'joins after the naming')
+  const far = buy(770, 760, head)
+  assert.equal(communityOf(far), '-', 'bought from the head but not touching the group')
+  // Renaming keeps the same community.
+  sql(`update communities set name = 'Lights' where id = ${c}`)
+  assert.equal(communityOf(b), c)
+  // Nobody may set it by hand on a hold.
+  const forged = sql(`insert into frames (x, y, size, zone, price_cents, name, status, holder, expires_at, community)
+    values (780, 780, 1, 3, 199, 'F', 'reserved', 'forge', now() + interval '1 minute', ${c}) returning id`)
+  assert.equal(communityOf(forged), '-')
+})
+
+test('frames.community matches the community of the group for every frame', { skip }, () => {
+  assert.equal(sql(`select count(*) from frames f where community is distinct from
+    (select c.id from communities c where c.head_frame = coalesce(f.community_root, f.id))`), '0')
+})
+
 test('only a wrapped gift may have no name', { skip }, () => {
   assert.match(sqlError(`select reserve_frame(644, 640, 1, 2, 299, '', '', null, 'n0', 15)`), /frames_name/)
   assert.match(sqlError(`update frames set gift_state = null where gift_token is not null`), /frames_gift/)

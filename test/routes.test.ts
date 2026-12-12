@@ -402,6 +402,12 @@ test('communities: nine settle round a frame, then its owner names it', { skip }
   assert.equal((await json(shop, `/frames/${ninth}`)).community, c.id)
   assert.equal((await json(shop, `/frames/${head}`)).community, c.id)
   assert.equal((await json(shop, `/frames/${first}`)).community, null)
+  // The light wall says the same (a fresh app: its answer is not cached yet).
+  const fresh = await appOf(String(db.options.connectionString), '')
+  const cells = await json(fresh, '/wall/cells')
+  await fresh.close()
+  const communityIn = (id: number) => cells.community[cells.id.indexOf(id)]
+  assert.deepEqual([communityIn(head), communityIn(ninth), communityIn(first)], [c.id, c.id, 0])
   const mine = await json(shop, '/me/frames', { key: HEAD })
   assert.deepEqual(mine.communities, [{ id: c.id, headFrameId: head, name: 'Ci Owls', description: 'Up late' }])
   // Renaming keeps it.

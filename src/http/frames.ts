@@ -18,8 +18,7 @@ export interface FrameRow {
 }
 
 // community: the named community the frame belongs to, as a member or as its head.
-export const FRAME_COLUMNS = `id, number, x, y, size, zone, name, note, photo_key, country, paid_at, gift_state,
-  (select c.id from communities c where c.head_frame = coalesce(frames.community_root, frames.id)) as community`
+export const FRAME_COLUMNS = `id, number, x, y, size, zone, name, note, photo_key, country, paid_at, gift_state, community`
 
 export const photoUrl = (publicUrl: string, key: string): string => `${publicUrl}/photos/${key}`
 
