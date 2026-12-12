@@ -1,18 +1,17 @@
-// The wall as a whole: counts, frames in a window, the feeds open walls poll,
-// countries, prices and holds.
+// The wall as a whole: counts, frames in a window, the feeds open walls poll
+// (one by one, or all at once through /wall/live), countries, prices and holds.
 import type { FastifyInstance } from 'fastify'
 import type { RouteDeps } from '../app.ts'
-import { rankCountries } from '../domain/country.ts'
-import { HEART_CELLS, pricing, WALL_SIZE } from '../domain/wall.ts'
-import { cached } from '../http/cache.ts'
+import { HEART_CELLS, WALL_SIZE } from '../domain/wall.ts'
 import { FRAME_COLUMNS, frameView, type FrameRow } from '../http/frames.ts'
 
 const MAX_VIEW_CELLS = 250_000 // a 500x500 window at most per request
 const RECENT_MAX = 30
-const RECENT_TTL_MS = 3_000
-const COUNTRIES_TTL_MS = 30_000
+const TOP_MAX = 50
 
-export async function wallRoutes(app: FastifyInstance, { config, db, wall }: RouteDeps) {
+interface LiveQuery { since: number; recent: number; top: number; slow: 0 | 1 }
+
+export async function wallRoutes(app: FastifyInstance, { config, db, feeds }: RouteDeps) {
   const toFrame = frameView(config.publicUrl)
 
   app.get('/wall/stats', async () => {
@@ -51,15 +50,7 @@ export async function wallRoutes(app: FastifyInstance, { config, db, wall }: Rou
     return { frames: rows.map(toFrame) }
   })
 
-  // "Just immortalized": the newest live frames, newest first. Every open wall
-  // polls this, so one answer is shared for a few seconds instead of hitting
-  // the database per visitor. Hidden frames are not active, so they drop out.
-  const recent = cached(RECENT_TTL_MS, (limit: number) => db.query<FrameRow>(
-    `select ${FRAME_COLUMNS} from frames
-     where status = 'active' and number is not null
-     order by number desc limit $1`,
-    [limit],
-  ).then(({ rows }) => ({ frames: rows.map(toFrame) })))
+  // "Just immortalized": the newest live frames, newest first.
   app.get<{ Querystring: { limit: number } }>('/wall/recent', {
     schema: {
       querystring: {
@@ -68,14 +59,13 @@ export async function wallRoutes(app: FastifyInstance, { config, db, wall }: Rou
       },
     },
   }, async (req, reply) => {
-    const body = recent(req.query.limit)
+    const body = feeds.recent(req.query.limit)
     reply.header('cache-control', 'public, max-age=5')
     return body
   })
 
-  // Gifts unwrapped since a moment (ms since epoch): open walls poll this so a
-  // gift box turns into its recipient's frame without a reload. Answers with
-  // the server's clock, to pass back as the next `since`.
+  // Gifts unwrapped since a moment (ms since epoch), with the server's clock
+  // to pass back as the next `since`.
   app.get<{ Querystring: { since: number } }>('/wall/unwrapped', {
     schema: {
       querystring: {
@@ -85,47 +75,49 @@ export async function wallRoutes(app: FastifyInstance, { config, db, wall }: Rou
       },
     },
   }, async (req, reply) => {
-    const now = Date.now()
-    // Never further back than a day: a wall open that long reloads anyway.
-    const since = Math.max(req.query.since, now - 86_400_000)
-    const { rows } = await db.query<FrameRow>(
-      `select ${FRAME_COLUMNS} from frames
-       where gift_state = 'unwrapped' and status = 'active' and unwrapped_at > to_timestamp($1 / 1000.0)
-       order by unwrapped_at limit 200`,
-      [since],
-    )
     reply.header('cache-control', 'no-store')
-    return { now, frames: rows.map(toFrame) }
+    return feeds.unwrapped(req.query.since)
   })
 
-  // Where buyers come from: live frames per country, most first. Countries
-  // change slowly, so one answer is shared for half a minute.
-  const countries = cached(COUNTRIES_TTL_MS, () => db.query<{ country: string | null; n: string }>(
-    `select country, count(*) as n from frames where status = 'active' group by country`,
-  ).then(({ rows }) => rankCountries(rows.map((r) => ({ country: r.country, n: Number(r.n) })))))
+  // Where buyers come from: live frames per country, most first.
   app.get('/wall/countries', async (_req, reply) => {
-    const body = countries()
+    const body = feeds.countries()
     reply.header('cache-control', 'public, max-age=30')
     return body
   })
 
-  // Where prices and waves stand. The site works the rest out with the same
-  // rules (wall.ts): current price, next price, frames left at this price,
-  // which waves are open and how close the next one is.
+  // Where prices and waves stand (see feeds.ts).
   app.get('/wall/pricing', async (_req, reply) => {
-    const { sold, milestones } = await wall()
-    const p = pricing(sold)
     reply.header('cache-control', 'public, max-age=5')
+    return feeds.pricing()
+  })
+
+  // Everything an open wall polls, in one request: prices, the newest frames
+  // and the gifts unwrapped since `since` (ms since epoch; pass back the
+  // answer's `now`). With slow=1, also countries and the communities' top,
+  // which change slowly: the site asks for them about once a minute.
+  app.get<{ Querystring: LiveQuery }>('/wall/live', {
+    schema: {
+      querystring: {
+        type: 'object',
+        properties: {
+          since: { type: 'integer', minimum: 0, default: 0 },
+          recent: { type: 'integer', minimum: 1, maximum: RECENT_MAX, default: 12 },
+          top: { type: 'integer', minimum: 1, maximum: TOP_MAX, default: 10 },
+          slow: { type: 'integer', enum: [0, 1], default: 0 },
+        },
+      },
+    },
+  }, async (req, reply) => {
+    const q = req.query, slow = q.slow === 1
+    const [pricing, recent, unwrapped, countries, communities] = await Promise.all([
+      feeds.pricing(), feeds.recent(q.recent), feeds.unwrapped(q.since),
+      slow ? feeds.countries() : undefined, slow ? feeds.communityTop(q.top) : undefined,
+    ])
+    reply.header('cache-control', 'no-store')
     return {
-      sold,
-      zones: p.zones.map((z) => ({
-        id: z.zone.id, open: z.open, sold: z.sold, capacity: z.zone.capacity, step: z.step,
-        priceCents: z.priceCents, nextPriceCents: z.nextPriceCents, leftAtPrice: z.leftAtPrice,
-      })),
-      waves: p.waves,
-      foundersLeft: p.foundersLeft,
-      // For the tags: first wave, first in zone, last spot (see tagsOf in wall.ts).
-      milestones,
+      now: unwrapped.now, pricing, recent: recent.frames, unwrapped: unwrapped.frames,
+      ...(slow ? { countries, communities } : {}),
     }
   })
 
