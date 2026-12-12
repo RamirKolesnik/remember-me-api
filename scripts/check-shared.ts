@@ -64,7 +64,7 @@ const CHECKS: Check[] = [
   {
     name: 'owner key header',
     web: 'app/shared/owner.ts',
-    api: 'src/app.ts',
+    api: 'src/http/owner.ts',
     pick: { web: ownerHeader, api: ownerHeader },
   },
   // Zone colours (tiers.ts / ZONE_COLOR in story.ts) are knowingly out of step:

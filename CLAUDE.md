@@ -27,7 +27,9 @@ Before a PR: `npm run typecheck` and `npm test`. CI (`.github/workflows/ci.yml`)
 ## Where things are
 
 - `src/server.ts` — start: migrations, pool, story queue, sweeper (`expire_reservations()` every minute), graceful shutdown.
-- `src/app.ts` — every route (`buildApp`), CORS, `ownerOf` (the `x-owner-key` header → sha256 → `owner_of()`), short shared caches for polled endpoints (`/wall/pricing`, `/wall/recent`, `/wall/countries`).
+- `src/app.ts` — `buildApp`: CORS, `/health`, registers the route plugins; the shared prices cache (`wall`, used by `/wall/pricing` and `/price`).
+- `src/routes/` — one Fastify plugin per topic, each gets `RouteDeps`: `wall.ts` (stats, frames in a window, recent, unwrapped, countries, pricing, holds), `frames.ts` (card by id / number, story.jpg, reports), `photos.ts`, `reservations.ts` (`/price`, `/reservations`, payment webhook), `me.ts` (`/me/frames`, `/me/country`), `profiles.ts` (public profiles, handles, `/frames/:id/profile`, `/me/profile`), `communities.ts` (top, plate, `/me/communities`), `gifts.ts`, `sandbox.ts`.
+- `src/http/` — helpers for routes: `owner.ts` (`OWNER_HEADER`, `ownerOf`: the `x-owner-key` header → sha256 → `owner_of()`), `frames.ts` (`FRAME_COLUMNS`, `frameView`, `photoExists`), `cache.ts` (`cached(ttl, load)`: one answer per key shared a few seconds, for polled endpoints), `schemas.ts` (shared JSON schemas).
 - `src/config.ts` — env vars: `DATABASE_URL`, `CORS_ORIGINS`, `RESERVATION_MINUTES`, `CAPTCHA_SECRET` (empty = skipped), `PAYMENT_PROVIDER` (empty = 503 `payments_unavailable`, `sandbox` = fake checkout), `API_PUBLIC_URL` / `RENDER_EXTERNAL_URL`, `FRONTEND_URL`, `STORY_SITE_LABEL`.
 - `src/domain/` — pure rules with tests: `wall.ts` (zones, prices, waves, heart, tags), `story.ts` (the 9:16 story card, SVG + sharp + bundled Inter in `assets/fonts`), `photo.ts`, `profile.ts`, `community.ts`, `country.ts`.
 - `src/stories.ts` — story-card render queue (the queue is the DB: paid frames without a card; cards kept in `frame_stories`).
