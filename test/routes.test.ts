@@ -246,7 +246,16 @@ test('the wall after the first purchase', { skip }, async () => {
   assert.deepEqual((await json(shop, '/wall/frames?x0=0&y0=0&x1=10&y1=10')).frames, [])
   assert.equal((await get(shop, '/wall/frames?x0=10&y0=0&x1=0&y1=10')).statusCode, 400)
   assert.equal((await get(shop, '/wall/frames?x0=0&y0=0&x1=1000&y1=1000')).statusCode, 400)
-  const p = await json(shop, '/wall/pricing')
+  // The light wall: the same frame as columns, no note or date.
+  const whole = win.frames[0]
+  assert.deepEqual(await json(shop, '/wall/cells'), {
+    photoBase: `${API}/photos/`,
+    id: [first], number: [firstNumber], x: [whole.x], y: [whole.y], size: [whole.size],
+    name: [whole.name], photo: [whole.photoUrl ? whole.photoUrl.slice(`${API}/photos/`.length) : ''],
+    country: [whole.country ?? ''], gift: [0], community: [0],
+    paidBase: Math.floor(Date.parse(whole.placedAt) / 1000), paid: [0],
+  })
+  const p =await json(shop, '/wall/pricing')
   assert.equal(p.foundersLeft, 999)
   // The first frame on the wall is the first in its zone.
   const zone = (await json(shop, `/frames/${first}`)).zone
