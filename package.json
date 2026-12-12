@@ -7,6 +7,7 @@
     "dev": "node --watch src/server.ts",
     "migrate": "node src/db/migrate.ts",
     "test": "node --test test/*.test.ts",
+    "check-shared": "node scripts/check-shared.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

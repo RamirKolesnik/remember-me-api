@@ -26,6 +26,8 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - name: Shared files match the site
+        run: npm run check-shared
       - name: Install
         run: npm ci
       - name: Typecheck
