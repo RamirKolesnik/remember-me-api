@@ -130,7 +130,7 @@ let gift = 0
 let giftToken = ''
 
 test('health', { skip }, async () => {
-  assert.deepEqual(await json(bare, '/health'), { ok: true, payments: 'none', moderation: 'none' })
+  assert.deepEqual(await json(bare, '/health'), { ok: true, payments: 'none', moderation: 'none', storage: 'db' })
   assert.equal((await json(shop, '/health')).payments, 'sandbox')
 })
 
