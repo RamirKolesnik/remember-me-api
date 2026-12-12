@@ -35,9 +35,10 @@ export type RouteDeps = Deps & {
 
 const PRICING_TTL_MS = 3_000
 
-export async function buildApp(deps: Deps): Promise<FastifyInstance> {
+/** logger: false keeps tests quiet. */
+export async function buildApp(deps: Deps, opts: { logger?: boolean } = {}): Promise<FastifyInstance> {
   const { config, db, payments, moderator, stories } = deps
-  const app = Fastify({ logger: true, trustProxy: true, bodyLimit: 64 * 1024 })
+  const app = Fastify({ logger: opts.logger ?? true, trustProxy: true, bodyLimit: 64 * 1024 })
   // PUT and DELETE: the owner's profile.
   await app.register(cors, { origin: config.corsOrigins, methods: ['GET', 'HEAD', 'POST', 'PUT', 'DELETE'] })
 

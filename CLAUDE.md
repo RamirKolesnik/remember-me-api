@@ -22,7 +22,7 @@ npm run typecheck
 TEST_DATABASE_URL=postgres://postgres@localhost:5432/postgres npm test   # DB tests are skipped without it
 ```
 
-Before a PR: `npm run typecheck` and `npm test`. CI (`.github/workflows/ci.yml`) also runs the DB tests on Postgres, boots the server, does a smoke test without payments and a full sandbox purchase, and builds the Docker image. If you change an endpoint the smoke tests use, update them.
+Before a PR: `npm run typecheck` and `npm test`. CI (`.github/workflows/ci.yml`) runs the DB and route tests on Postgres, then boots the real server for a short smoke test (no payments, one sandbox purchase) and builds the Docker image. A changed endpoint is tested in `test/routes.test.ts`; update the smoke test only if it uses that endpoint.
 
 ## Where things are
 
@@ -38,7 +38,7 @@ Before a PR: `npm run typecheck` and `npm test`. CI (`.github/workflows/ci.yml`)
 - `src/adapters/` — `payments.ts` (only `sandbox` exists; the real provider is not chosen), `captcha.ts`, `moderation.ts` (stubs).
 - `src/routes/sandbox.ts` — fake checkout pages and `/sandbox/countries/fill` (test data). Registered only with `PAYMENT_PROVIDER=sandbox`.
 - `db/migrations/` — the schema and the SQL functions: `reserve_frame`, `activate_frame`, `release_hold`, `expire_reservations`, `assign_frame_number` (trigger), `place_heart`, `unwrap_gift`, `owner_of`, heart helpers (`is_heart_cell`, `heart_cells`, `heart_art`).
-- `test/` — `node --test`; `db.test.ts` creates a throwaway database from `TEST_DATABASE_URL`.
+- `test/` — `node --test`. `db.test.ts` (SQL functions, through `psql`) and `routes.test.ts` (every route through `app.inject()`, a bare app and a sandbox app on one wall, scenarios in order) each create a throwaway database from `TEST_DATABASE_URL`; without it they are skipped.
 
 ## Data model in short
 
