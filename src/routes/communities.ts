@@ -33,13 +33,21 @@ export async function communityRoutes(app: FastifyInstance, { config, db, photoB
   }
 
   // The top: most members first. Every open wall asks, so one answer is shared a little while.
+  // With q: the communities whose name has that text in it (the panel's search).
   const top = feeds.communityTop
-  app.get<{ Querystring: { limit: number } }>('/communities', {
+  app.get<{ Querystring: { limit: number; q?: string } }>('/communities', {
     schema: {
-      querystring: { type: 'object', properties: { limit: { type: 'integer', minimum: 1, maximum: 50, default: 10 } } },
+      querystring: {
+        type: 'object',
+        properties: {
+          limit: { type: 'integer', minimum: 1, maximum: 50, default: 10 },
+          q: { type: 'string', maxLength: COMMUNITY_NAME_MAX * 2 },
+        },
+      },
     },
   }, async (req, reply) => {
-    const body = top(req.query.limit)
+    const { limit, q } = req.query
+    const body = q?.trim() ? feeds.communitySearch(q, limit) : top(limit)
     reply.header('cache-control', 'public, max-age=15')
     return body
   })
@@ -106,6 +114,7 @@ export async function communityRoutes(app: FastifyInstance, { config, db, photoB
       throw err
     }
     top.clear()
+    feeds.allCommunities.clear()
     return communityView(id)
   })
 }
