@@ -162,7 +162,7 @@ export interface CommunityTopRow {
   head: { id: number; number: number | null; name: string; photoUrl: string | null }
 }
 
-/** GET /communities?limit */
+/** GET /communities?limit&q (q: only those whose name has it in it) */
 export interface CommunityTop { total: number; communities: CommunityTopRow[] }
 
 /** GET /communities/:id, PUT /me/communities: a community's plate. */

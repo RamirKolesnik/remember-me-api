@@ -46,3 +46,27 @@ export function touches(x: number, y: number, has: (x: number, y: number) => boo
   }
   return false
 }
+
+/** A name or a search folded for matching: no accents, any case, one space. */
+const foldName = (s: string): string => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim().replace(/\s+/g, ' ')
+
+/**
+ * The communities' search (the panel's field, GET /communities?q): those
+ * whose name has the text in it, accents and case aside. The whole name
+ * first, then its start, then a word's start, then anywhere; each by place.
+ */
+export function searchCommunities<C extends { name: string; place: number }>(list: readonly C[], query: string, limit = 5): C[] {
+  const q = foldName(query)
+  if (!q) return []
+  const scored: [C, number][] = []
+  for (const c of list) {
+    const name = foldName(c.name)
+    let score = -1
+    if (name === q) score = 0
+    else if (name.startsWith(q)) score = 1
+    else if (name.split(/[\s,()&'.-]+/).some((w) => w.startsWith(q))) score = 2
+    else if (name.includes(q)) score = 3
+    if (score >= 0) scored.push([c, score])
+  }
+  return scored.sort((a, b) => a[1] - b[1] || a[0].place - b[0].place).slice(0, limit).map(([c]) => c)
+}

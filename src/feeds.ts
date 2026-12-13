@@ -5,7 +5,8 @@
 // Used by the single endpoints (/wall/pricing, /wall/recent, ...) and by
 // /wall/live, which answers them all in one request.
 import type pg from 'pg'
-import type { CommunityTop, CountryStats, FramesAnswer, PricingAnswer, UnwrappedAnswer } from './domain/api.ts'
+import type { CommunityTop, CommunityTopRow, CountryStats, FramesAnswer, PricingAnswer, UnwrappedAnswer } from './domain/api.ts'
+import { searchCommunities } from './domain/community.ts'
 import { rankCountries } from './domain/country.ts'
 import { pricing } from './domain/wall.ts'
 import { cached, type Cached } from './http/cache.ts'
@@ -86,21 +87,39 @@ export function feeds(db: pg.Pool, photoBase: string) {
     `select country, count(*) as n from frames where status = 'active' group by country`,
   ).then(({ rows }): CountryStats => rankCountries(rows.map((r) => ({ country: r.country, n: Number(r.n) })))))
 
+  const topRow = (c: CommunityRow): CommunityTopRow => ({
+    id: Number(c.id), name: c.name, members: Number(c.members), place: Number(c.place),
+    head: {
+      id: Number(c.head_frame), number: c.head_number, name: c.head_name,
+      photoUrl: c.head_photo ? photoUrl(photoBase, c.head_photo) : null,
+    },
+  })
+
   // The communities' top: most members first.
   const communityTop = cached(TOP_TTL_MS, (limit: number) =>
     db.query<CommunityRow>(`${COMMUNITY_TABLE} order by place, created_at, id limit $1`, [limit])
       .then(({ rows }): CommunityTop => ({
         total: rows[0] ? Number(rows[0].total) : 0,
-        communities: rows.map((c) => ({
-          id: Number(c.id), name: c.name, members: Number(c.members), place: Number(c.place),
-          head: {
-            id: Number(c.head_frame), number: c.head_number, name: c.head_name,
-            photoUrl: c.head_photo ? photoUrl(photoBase, c.head_photo) : null,
-          },
-        })),
+        communities: rows.map(topRow),
       })))
 
-  return { wall, pricing: pricingView, recent, unwrapped, countries, communityTop }
+  // Every community, ranked: what the search looks through. Few rows (the
+  // top counts them all anyway); shared like the top.
+  const allCommunities = cached(TOP_TTL_MS, () =>
+    db.query<CommunityRow>(`${COMMUNITY_TABLE} order by place, created_at, id`).then(({ rows }) => rows.map(topRow)))
+
+  /**
+   * Communities whose name has the text in it, wherever they stand in the top
+   * (each with its own place), by the rule the site uses too
+   * (domain/community.ts searchCommunities: accents and case aside).
+   */
+  async function communitySearch(text: string, limit: number): Promise<CommunityTop> {
+    if (!text.trim()) return communityTop(limit)
+    const all = await allCommunities()
+    return { total: all.length, communities: searchCommunities(all, text, limit) }
+  }
+
+  return { wall, pricing: pricingView, recent, unwrapped, countries, communityTop, communitySearch, allCommunities }
 }
 
 export type Feeds = ReturnType<typeof feeds>
