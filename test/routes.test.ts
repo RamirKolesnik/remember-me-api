@@ -307,6 +307,7 @@ test('a gift: paid with the giver\'s key, wrapped until its link is used', { ski
   const giver = await json(shop, '/me/frames', { key: GIVER })
   assert.deepEqual(giver.frames, [])
   assert.deepEqual(giver.gifts.map((g: { id: number; giftToken: string }) => [g.id, g.giftToken]), [[gift, giftToken]])
+  assert.deepEqual(giver.opened, [])
   assert.equal((await json(shop, `/gifts/${giftToken}`)).gift, 'wrapped')
   assert.equal((await get(shop, '/gifts/short')).statusCode, 400)
 })
@@ -333,42 +334,71 @@ test('a gift is unwrapped once, and becomes the recipient\'s', { skip }, async (
   assert.equal(twice.statusCode, 409)
   assert.equal(twice.json().error, 'gift_unwrapped')
   assert.deepEqual((await json(shop, '/me/frames', { key: GETTER })).frames.map((f: { id: number }) => f.id), [gift])
-  // An opened gift leaves the giver's list: it's the recipient's now.
-  assert.deepEqual((await json(shop, '/me/frames', { key: GIVER })).gifts, [])
+  // An opened gift leaves the giver's list: it's the recipient's now. The
+  // giver learns only its zone and when it was opened.
+  const giver = await json(shop, '/me/frames', { key: GIVER })
+  assert.deepEqual(giver.gifts, [])
+  assert.deepEqual(giver.opened.map((g: { zone: number }) => g.zone), [frame.zone])
+  assert.ok(Date.parse(giver.opened[0].openedAt) >= since)
   assert.ok(isJpeg((await get(shop, `/frames/${gift}/story.jpg`)).rawPayload))
 })
 
-test('public profiles: opt-in, by owner key', { skip }, async () => {
+test('profiles: one per key from its first frame, always public', { skip }, async () => {
   const put = (key: string, body: object) => call(shop, 'PUT', '/me/profile', { key, body })
-  assert.equal((await get(shop, `/frames/${gift}/profile`)).statusCode, 404)
   assert.equal((await get(shop, '/me/profile')).statusCode, 401)
-  assert.deepEqual(await json(shop, '/me/profile', { key: GETTER }), { profile: null })
-  // The giver owns no frame now (the gift is the recipient's): no profile without frames.
+  // The giver owns no frame now (the gift is the recipient's): no profile.
+  assert.deepEqual(await json(shop, '/me/profile', { key: GIVER }), { profile: null })
   assert.equal((await put(GIVER, { handle: 'giver', name: 'Giver' })).json().error, 'no_frames')
+
+  // The recipient's profile made itself when the gift was unwrapped: hb<number>, the frame's name and photo.
+  const giftNumber = (await json(shop, `/frames/${gift}`)).number
+  const made = await json(shop, '/me/profile', { key: GETTER })
+  assert.deepEqual([made.profile.handle, made.profile.name, made.profile.bio], [`hb${giftNumber}`, 'Gift Getter', ''])
+  assert.equal(made.profile.photoUrl, `${API}/photos/${photoKey}`)
+  assert.deepEqual([made.photoFrameId, made.ownPhoto], [gift, false])
+  assert.deepEqual(made.profile.frames.map((f: { id: number }) => f.id), [gift])
+  assert.equal('giftsGiven' in made.profile, false, 'gifts given are never on a profile')
+  assert.deepEqual(await json(shop, `/frames/${gift}/profile`), { handle: `hb${giftNumber}`, name: 'Gift Getter', frames: 1 })
+
   assert.equal((await json(shop, '/handles/admin')).error, 'handle_reserved')
   assert.equal((await json(shop, '/handles/getter')).available, true)
   assert.equal((await put(GETTER, { handle: 'getter', name: 'G', bio: 'see getter.com' })).json().error, 'links_not_allowed')
-  assert.equal((await put(GETTER, { handle: 'getter', name: 'G', hiddenFrameIds: [gift] })).json().error, 'no_frames_shown')
+  assert.equal((await put(GETTER, { handle: 'getter', name: 'G', photoKey: 'NoSuchPhoto12' })).json().error, 'unknown_photo')
 
+  // Neither photoKey nor photoFrameId: the picture stays as it is.
   const saved = await put(GETTER, { handle: '@Getter', name: 'Gift Getter', bio: 'hi @ci' })
   assert.equal(saved.statusCode, 200, saved.body)
-  assert.equal(saved.json().profile.handle, 'getter')
+  assert.deepEqual([saved.json().profile.handle, saved.json().photoFrameId], ['getter', gift])
   const profile = await json(shop, '/profiles/getter')
   assert.deepEqual(profile.frames.map((f: { id: number }) => f.id), [gift])
+  assert.equal('giftsGiven' in profile, false)
   assert.equal((await json(shop, '/profiles/@GETTER')).bio, 'hi @ci')
-  assert.deepEqual(await json(shop, `/frames/${gift}/profile`), { handle: 'getter', name: 'Gift Getter', frames: 1, giftsGiven: 0 })
+  assert.equal((await get(shop, `/profiles/hb${giftNumber}`)).statusCode, 404, 'the first handle is free again')
+  assert.deepEqual(await json(shop, `/frames/${gift}/profile`), { handle: 'getter', name: 'Gift Getter', frames: 1 })
   assert.equal((await json(shop, '/handles/getter')).error, 'handle_taken')
   assert.equal((await json(shop, '/handles/getter', { key: GETTER })).available, true, 'your own handle')
   assert.equal((await get(shop, '/profiles/nobody_here')).statusCode, 404)
 
-  // CORS lets the site PUT and DELETE.
+  // Its own picture, uploaded like a frame's photo; then a frame's again.
+  const own = (await call(shop, 'POST', '/photos', { body: { dataUrl: PNG } })).json().photoKey
+  const withOwn = await put(GETTER, { handle: 'getter', name: 'Gift Getter', bio: 'hi @ci', photoKey: own })
+  assert.deepEqual([withOwn.json().ownPhoto, withOwn.json().photoFrameId], [true, null])
+  assert.equal((await json(shop, '/profiles/getter')).photoUrl, `${API}/photos/${own}`)
+  const kept = await put(GETTER, { handle: 'getter', name: 'Gift G.', bio: 'hi @ci' })
+  assert.equal(kept.json().ownPhoto, true, 'kept while only the words change')
+  const back = await put(GETTER, { handle: 'getter', name: 'Gift Getter', bio: 'hi @ci', photoFrameId: gift })
+  assert.deepEqual([back.json().ownPhoto, back.json().photoFrameId], [false, gift])
+  assert.equal((await json(shop, '/profiles/getter')).photoUrl, `${API}/photos/${photoKey}`)
+
+  // CORS lets the site PUT.
   const preflight = await shop.inject({
     method: 'OPTIONS', url: '/me/profile', headers: { origin: 'http://localhost:3000', 'access-control-request-method': 'PUT' },
   })
   assert.match(String(preflight.headers['access-control-allow-methods']), /PUT/)
 
-  assert.equal((await call(shop, 'DELETE', '/me/profile', { key: GETTER })).statusCode, 204)
-  assert.equal((await get(shop, `/frames/${gift}/profile`)).statusCode, 404)
+  // Always public: there is no taking it down.
+  assert.equal((await call(shop, 'DELETE', '/me/profile', { key: GETTER })).statusCode, 404)
+  assert.equal((await json(shop, `/frames/${gift}/profile`)).handle, 'getter')
 })
 
 test('communities: nine settle round a frame, then its owner names it', { skip }, async () => {

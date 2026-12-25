@@ -19,7 +19,7 @@ export type ApiErrorCode =
   | 'owner_key_required' | 'captcha_failed' | 'unknown_photo' | 'rejected_by_moderation'
   | 'zone_closed' | 'spot_taken' | 'hold_exists' | 'payments_unavailable'
   | 'gift_not_found' | 'gift_unwrapped'
-  | 'profile_not_found' | 'no_profile' | 'handle_taken' | 'no_frames' | 'no_frames_shown'
+  | 'profile_not_found' | 'no_profile' | 'handle_taken' | 'no_frames'
   | 'community_not_found' | 'not_your_frame' | 'in_a_community' | 'too_few_members'
   | 'community_name_taken' | 'community_exists'
 
@@ -177,7 +177,7 @@ export interface CommunityAnswer {
   place: number
   of: number
   head: ApiFrame
-  /** The head's public profile, if it shows the head frame. */
+  /** The public profile of the head's owner; null when the head frame has no owner key. */
   headHandle: string | null
 }
 
@@ -244,8 +244,11 @@ export interface MyGift extends ApiFrame { giftToken: string | null }
 /** A community headed by one of the owner's frames. */
 export interface MyCommunity { id: number; headFrameId: number; name: string; description: string }
 
+/** A gift the owner gave that someone opened: only its zone and when, never the frame it became. */
+export interface MyOpenedGift { zone: ZoneId; openedAt: string }
+
 /** GET /me/frames */
-export interface MyFramesAnswer { frames: MyFrame[]; gifts: MyGift[]; communities: MyCommunity[] }
+export interface MyFramesAnswer { frames: MyFrame[]; gifts: MyGift[]; opened: MyOpenedGift[]; communities: MyCommunity[] }
 
 /** GET /me/country: worked out from the request, nothing stored. */
 export interface CountryAnswer { country: string | null }
@@ -255,7 +258,10 @@ export interface CommunityRequest { frameId: number; name: string; description?:
 
 // ---- Profiles ---------------------------------------------------------------
 
-/** GET /profiles/:handle: a public profile. */
+/**
+ * GET /profiles/:handle: a public profile. Every owner key has one from its
+ * first frame on, with all its frames; the gifts it gave are never on it.
+ */
 export interface ApiProfile {
   handle: string
   name: string
@@ -264,20 +270,26 @@ export interface ApiProfile {
   createdAt: string
   /** Oldest first. beatAt: when the frame became the owner's (paid, or unwrapped for a gift). */
   frames: (ApiFrame & { beatAt: string | null })[]
-  /** Days (YYYY-MM-DD) the owner gave gifts; never which frame they became. */
-  giftsGiven: string[]
 }
 
-/** GET and PUT /me/profile: the owner's profile with what the form needs. */
+/**
+ * GET and PUT /me/profile: the owner's profile with what the form needs. Null
+ * until the key's first frame goes live. ownPhoto: the picture is a photo the
+ * owner uploaded; else it is photoFrameId's (null: the first frame's).
+ */
 export type MyProfileAnswer =
   | { profile: null }
-  | { profile: ApiProfile; photoFrameId: number | null; hiddenFrameIds: number[] }
+  | { profile: ApiProfile; photoFrameId: number | null; ownPhoto: boolean }
 
-/** PUT /me/profile */
-export interface ProfileRequest { handle: string; name: string; bio?: string; photoFrameId?: number | null; hiddenFrameIds?: number[] }
+/**
+ * PUT /me/profile. The picture: photoKey (an uploaded photo, POST /photos),
+ * photoFrameId (one of the key's frames; null: the first frame's), or neither
+ * to keep it as it is.
+ */
+export interface ProfileRequest { handle: string; name: string; bio?: string; photoFrameId?: number | null; photoKey?: string | null }
 
 /** GET /frames/:id/profile: what a frame's card links to. */
-export interface FrameProfile { handle: string; name: string; frames: number; giftsGiven: number }
+export interface FrameProfile { handle: string; name: string; frames: number }
 
 /** GET /handles/:handle: is this handle free (your own counts as free)? */
 export interface HandleAnswer { handle: string; available: boolean; error?: HandleError | 'handle_taken' }

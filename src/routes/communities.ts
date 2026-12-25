@@ -20,10 +20,9 @@ export async function communityRoutes(app: FastifyInstance, { config, db, photoB
     const c = rows[0]
     if (!c) return null
     const { rows: head } = await db.query<FrameRow>(`select ${FRAME_COLUMNS} from frames where id = $1`, [c.head_frame])
-    // The head's profile, if its owner has one that shows this frame.
+    // The profile of the head's owner (every owner key with a frame has one).
     const { rows: prof } = await db.query<{ handle: string }>(
-      `select p.handle from frames f join profiles p on p.owner_id = f.owner_id
-       where f.id = $1 and not (f.id = any(p.hidden))`, [c.head_frame],
+      `select p.handle from frames f join profiles p on p.owner_id = f.owner_id where f.id = $1`, [c.head_frame],
     )
     return {
       id: Number(c.id), name: c.name, description: c.description, createdAt: c.created_at.toISOString(),
