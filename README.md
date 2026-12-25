@@ -26,12 +26,12 @@ Backend of remember.me: frames on a 1000×1000 wall, holds while a buyer pays, p
 | GET | `/frames/by-number/:number` | the same, found by the number on its story card (`#4812` → `4812`) |
 | GET | `/frames/:id/story.jpg` | the frame's 9:16 story card (1080×1920 JPEG) |
 | POST | `/frames/:id/reports` | report a frame |
-| GET | `/frames/:id/profile` | the public profile the frame's card links to (`handle`, `name`, `frames`, `giftsGiven`), or 404 `no_profile` |
-| GET | `/profiles/:handle` | a public profile: name, bio, photo, the frames it shows (with `beatAt`) and the days of gifts given |
+| GET | `/frames/:id/profile` | the public profile of the frame's owner, which the card links to (`handle`, `name`, `frames`), or 404 `no_profile` |
+| GET | `/profiles/:handle` | a public profile: name, bio, photo and every live frame of its owner key (with `beatAt`); never the gifts it gave. Every key has one from its first frame on (migration 017) |
 | GET | `/handles/:handle` | is a handle free (`available`, `error`: `handle_taken`, `handle_reserved`, …) |
 | GET | `/communities?limit&q` | the communities' top, most members first (default 10, up to 50); with `q`, only those whose name has that text in it, wherever they stand (each with its own `place`; the whole name, then its start, then a word's start, then anywhere). `total`: every community |
 | GET | `/communities/:id` | a community's plate: name, description, members, place of how many, its head frame |
-| GET/PUT/DELETE | `/me/profile` | the owner key's own profile: read, create or change (`handle`, `name`, `bio`, `photoFrameId`, `hiddenFrameIds`), take down |
+| GET/PUT | `/me/profile` | the owner key's own profile (`profile: null` before its first frame): read or change (`handle`, `name`, `bio`; the picture: `photoKey` from `POST /photos` or `photoFrameId`, neither keeps it). Always public: there is no taking it down |
 
 Not wired yet: photo upload and moderation, the captcha provider, the payment provider. Until a payment provider is configured, `POST /reservations` answers `503 payments_unavailable`.
 

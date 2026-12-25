@@ -309,6 +309,81 @@ test('an owner has at most one profile, and a handle one owner', { skip }, () =>
   assert.equal(sql(`select photo_frame is null from profiles where owner_id = ${a}`), 't')
 })
 
+test('a key gets its profile when its first frame goes live', { skip }, () => {
+  const o = sql(`select owner_of(${key('1')})`)
+  // A hold is not a frame yet.
+  const f = sql(`select reserve_frame(650, 640, 1, 2, 299, 'Grandma Ann', '', null, 'ap1', 15, ${o})`)
+  assert.equal(sql(`select count(*) from profiles where owner_id = ${o}`), '0')
+  sql(`select activate_frame(${f}, 'pay-ap1')`)
+  const n = sql(`select number from frames where id = ${f}`)
+  assert.equal(sql(`select handle || '|' || name || '|' || bio || '|' || coalesce(photo_frame::text, '-') from profiles where owner_id = ${o}`), `hb${n}|Grandma Ann||-`)
+  // The next frame changes nothing.
+  const g = sql(`select reserve_frame(651, 640, 1, 2, 299, 'Second', '', null, 'ap2', 15, ${o})`)
+  sql(`select activate_frame(${g}, 'pay-ap2')`)
+  assert.equal(sql(`select handle || '|' || name from profiles where owner_id = ${o}`), `hb${n}|Grandma Ann`)
+  // A gift makes none for its giver: the frame isn't theirs.
+  const giver = sql(`select owner_of(${key('2')})`)
+  const w = sql(`select reserve_frame(652, 640, 1, 2, 299, '', '', null, 'ap3', 15, ${giver}, '${'t'.repeat(32)}')`)
+  sql(`select activate_frame(${w}, 'pay-ap3')`)
+  assert.equal(sql(`select count(*) from profiles where owner_id = ${giver}`), '0')
+  // Unwrapped, it makes the recipient's, with the name and the photo it was opened with.
+  sql(`insert into photos (id, mime, data) values ('ProfilePhoto1', 'image/png', '\\x00')`)
+  const r = sql(`select owner_of(${key('3')})`)
+  sql(`select unwrap_gift('${'t'.repeat(32)}', 'Rustam', '', 'ProfilePhoto1', ${r}, null)`)
+  const m = sql(`select number from frames where id = ${w}`)
+  assert.equal(sql(`select handle || '|' || name || '|' || photo_frame from profiles where owner_id = ${r}`), `hb${m}|Rustam|${w}`)
+})
+
+test('a handle someone typed in first: the made one gets _2', { skip }, () => {
+  const a = sql(`select owner_of(${key('4')})`)
+  const b = sql(`select owner_of(${key('5')})`)
+  const f = sql(`select reserve_frame(653, 640, 1, 2, 299, 'Bee', '', null, 'tk1', 15)`)
+  sql(`select activate_frame(${f}, 'pay-tk1')`)
+  const n = sql(`select number from frames where id = ${f}`)
+  sql(`insert into profiles (owner_id, handle, name) values (${a}, 'hb${n}', 'Typed it')`)
+  sql(`update frames set owner_id = ${b} where id = ${f}`)
+  assert.equal(sql(`select handle from profiles where owner_id = ${b}`), `hb${n}_2`)
+  assert.equal(sql(`select handle from profiles where owner_id = ${a}`), `hb${n}`)
+})
+
+test('017: keys that already had frames get their profiles, hidden frames go', { skip }, () => {
+  const name = `${dbName}_profiles`
+  psql(admin!, ['-c', `create database ${name}`])
+  const u = new URL(admin!)
+  u.pathname = `/${name}`
+  const db = u.toString()
+  const q = (s: string) => psql(db, ['-c', s])
+  try {
+    const dir = join(import.meta.dirname, '..', 'db', 'migrations')
+    const files = readdirSync(dir).filter((n) => n.endsWith('.sql')).sort()
+    for (const f of files.filter((n) => n < '017')) psql(db, ['-f', join(dir, f)])
+    const live = (x: number, holder: string, owner: string, name = 'Old', token = '') => {
+      const id = q(`select reserve_frame(${x}, 400, 1, 1, 2900, '${name}', '', null, '${holder}', 15, ${owner}${token ? `, '${token}'` : ''})`)
+      q(`select activate_frame(${id}, 'pay-${holder}')`)
+      return id
+    }
+    const [a, b, c, d] = ['6', '7', '8', '9'].map((k) => q(`select owner_of(${key(k)})`))
+    // a: two frames, no profile; b: an opt-in profile hiding a frame; c: only gave a gift; d: got that gift.
+    const a1 = live(400, 'a1', a!, 'Aziza K.')
+    live(401, 'a2', a!)
+    const b1 = live(402, 'b1', b!)
+    q(`insert into profiles (owner_id, handle, name, hidden) values (${b}, 'bekzod', 'Bekzod', array[${b1}]::bigint[])`)
+    live(403, 'c1', c!, '', 'g'.repeat(32))
+    q(`select unwrap_gift('${'g'.repeat(32)}', 'Dilnoza', '', null, ${d}, null)`)
+    for (const f of files.filter((n) => n >= '017')) psql(db, ['-f', join(dir, f)])
+
+    const handle = (o: string) => q(`select coalesce((select handle || '|' || name from profiles where owner_id = ${o}), '-')`)
+    const num = (id: string) => q(`select number from frames where id = ${id}`)
+    assert.equal(handle(a!), `hb${num(a1)}|Aziza K.`, 'from the first frame')
+    assert.equal(handle(b!), 'bekzod|Bekzod', 'a profile stays as it was')
+    assert.equal(handle(c!), '-', 'gifts given make no profile')
+    assert.match(handle(d!), /^hb\d+\|Dilnoza$/)
+    assert.equal(q(`select count(*) from information_schema.columns where table_name = 'profiles' and column_name = 'hidden'`), '0')
+  } finally {
+    psql(admin!, ['-c', `drop database if exists ${name} with (force)`])
+  }
+})
+
 // wallNow() through psql: parameters inlined, rows as JSON.
 const viaPsql: Queryable = {
   async query<R>(text: string, values: unknown[] = []) {

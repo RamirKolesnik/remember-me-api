@@ -5,7 +5,7 @@ Backend of remember.me ("The Living Wall"): frames on the wall, holds while a bu
 ## Rules that matter
 
 - **Never merge to `main` without the owner's explicit yes.** Render redeploys after green CI and runs new migrations on start against the test database; there is no rollback of a migration.
-- **Never edit an applied migration.** Add the next numbered file in `db/migrations/` (now up to `016_…`). Each file runs once, in one transaction (`src/db/migrate.ts`, table `schema_migrations`).
+- **Never edit an applied migration.** Add the next numbered file in `db/migrations/` (now up to `017_…`). Each file runs once, in one transaction (`src/db/migrate.ts`, table `schema_migrations`).
 - Anything that must be atomic (holds, activation, expiry, gifts, communities, numbering) lives in SQL functions in the migrations, not in TypeScript. To change such a function, `create or replace` it in a new migration.
 - The server is the source of truth for prices, zones and who may buy what. Never trust a price, zone or community sent by a client.
 - `src/domain/wall.ts`, `profile.ts`, `community.ts`, `api.ts` are byte-identical to the web repo's `app/shared/` copies. Change both, test both. `api.ts` is the contract: every answer is typed by it (`satisfies`, typed `frameView`), every error goes through `fail(code)` (`src/http/errors.ts`) with a code from `ApiErrorCode`; times as ISO strings.
@@ -39,14 +39,14 @@ Before a PR: `npm run typecheck` and `npm test`. CI (`.github/workflows/ci.yml`)
 - `src/geo.ts` — country by IP (fast-geoip / MaxMind GeoLite2; attribution is required before launch).
 - `src/adapters/` — `storage.ts` (S3/R2 bucket via `aws4fetch`; null without `STORAGE`: bytes stay in Postgres; `RouteDeps.photoBase` is where photo links point), `payments.ts` (only `sandbox` exists; the real provider is not chosen), `captcha.ts`, `moderation.ts` (stubs).
 - `src/routes/sandbox.ts` — fake checkout pages and `/sandbox/countries/fill` (test data). Registered only with `PAYMENT_PROVIDER=sandbox`.
-- `db/migrations/` — the schema and the SQL functions: `reserve_frame`, `activate_frame`, `release_hold`, `expire_reservations`, `assign_frame_number` (trigger), `place_heart`, `unwrap_gift`, `owner_of`, heart helpers (`is_heart_cell`, `heart_cells`, `heart_art`).
+- `db/migrations/` — the schema and the SQL functions: `reserve_frame`, `activate_frame`, `release_hold`, `expire_reservations`, `assign_frame_number` (trigger), `place_heart`, `unwrap_gift`, `owner_of`, `ensure_profile` (trigger `frames_profile`: a key gets its profile when its first frame goes live), heart helpers (`is_heart_cell`, `heart_cells`, `heart_art`).
 - `test/` — `node --test`. `db.test.ts` (SQL functions, through `psql`) and `routes.test.ts` (every route through `app.inject()`, a bare app and a sandbox app on one wall, scenarios in order) each create a throwaway database from `TEST_DATABASE_URL`; without it they are skipped.
 
 ## Data model in short
 
 - `cells (x, y)` primary key: one cell can never be sold twice. `frames` with `status` `reserved` → `active` (or `hidden` by moderation, `expired` hold). Frames are forever: hidden frames keep their cells and still count as sold.
 - The heart: 12×12 block in the centre, never sold on the site (`heart_not_for_sale`, DB constraint `frames_off_heart`); placed by hand with `place_heart(...)`.
-- `owners` (key hashes), `profiles`, `communities`, gifts on `frames` (`gift_state`, unwrap token), `frames.source` / `source_frame` (where a buyer came from: `nearby`, `community`), `frames.community_root` (the group's head) and `frames.community` (its named community, kept by triggers from 015: read it, never set it), `photos` (bytea ≤ 400 KB in Postgres, or `data` null and the bytes in the bucket), `reports`.
+- `owners` (key hashes), `profiles` (one per key with a live frame, made by the database; every frame of the key is on it), `communities`, gifts on `frames` (`gift_state`, unwrap token), `frames.source` / `source_frame` (where a buyer came from: `nearby`, `community`), `frames.community_root` (the group's head) and `frames.community` (its named community, kept by triggers from 015: read it, never set it), `photos` (bytea ≤ 400 KB in Postgres, or `data` null and the bytes in the bucket), `reports`.
 
 After a deploy, add a few lines to the matching doc in `../docs/` and tick the item off in `../docs/backlog.md`.
 

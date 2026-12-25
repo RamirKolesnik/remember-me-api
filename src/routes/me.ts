@@ -3,6 +3,7 @@
 import type { FastifyInstance } from 'fastify'
 import type { RouteDeps } from '../app.ts'
 import type { CountryAnswer, MyFramesAnswer } from '../domain/api.ts'
+import type { ZoneId } from '../domain/wall.ts'
 import { countryOf } from '../geo.ts'
 import { fail } from '../http/errors.ts'
 import { FRAME_COLUMNS, frameView, type FrameRow } from '../http/frames.ts'
@@ -20,7 +21,8 @@ export async function meRoutes(app: FastifyInstance, { config, db, photoBase }: 
 
   // The visitor's own frames and the gifts they gave that are still wrapped,
   // by owner key. An opened gift is the recipient's: it leaves the giver's
-  // list, and the giver never sees the recipient's frame through it.
+  // list, and the giver never sees the recipient's frame through it (only its
+  // zone and the day it was opened).
   app.get('/me/frames', async (req, reply) => {
     reply.header('cache-control', 'private, no-store')
     const owner = await ownerOf(db, req)
@@ -35,6 +37,11 @@ export async function meRoutes(app: FastifyInstance, { config, db, photoBase }: 
        where status = 'active' and (owner_id = $1 or (gifted_by = $1 and gift_state = 'wrapped'))
        order by number`, [owner],
     )
+    const { rows: opened } = await db.query<{ zone: ZoneId; unwrapped_at: Date }>(
+      `select zone, unwrapped_at from frames
+       where gifted_by = $1 and gift_state = 'unwrapped' and status = 'active' and unwrapped_at is not null
+       order by unwrapped_at desc`, [owner],
+    )
     const { rows: heads } = await db.query<{ id: string; head_frame: string; name: string; description: string }>(
       `select c.id, c.head_frame, c.name, c.description from communities c
        join frames f on f.id = c.head_frame where f.owner_id = $1 and f.status = 'active' order by c.id`, [owner],
@@ -48,6 +55,7 @@ export async function meRoutes(app: FastifyInstance, { config, db, photoBase }: 
         ...toFrame(r),
         giftToken: r.gift_token,
       })),
+      opened: opened.map((g) => ({ zone: g.zone, openedAt: g.unwrapped_at.toISOString() })),
       communities: heads.map((c) => ({ id: Number(c.id), headFrameId: Number(c.head_frame), name: c.name, description: c.description })),
     } satisfies MyFramesAnswer
   })
