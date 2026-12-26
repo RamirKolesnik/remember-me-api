@@ -451,3 +451,11 @@ export function tagsOf(f: { number: number | null; x: number; y: number; size: n
   }
   return tags
 }
+
+/**
+ * The tags a frame's card and story card show as wax seals: "First wave" waits
+ * for the second wave to open, until then every frame has it.
+ */
+export function cardTagsOf(f: { number: number | null; x: number; y: number; size: number }, m: Milestones | null): Tag[] {
+  return tagsOf(f, m).filter((t) => t.id !== 'first-wave' || !m || m.firstWaveLast !== null)
+}

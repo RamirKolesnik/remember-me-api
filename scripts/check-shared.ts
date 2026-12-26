@@ -27,20 +27,6 @@ interface Check {
   pick?: { web: (s: string) => string; api: (s: string) => string }
 }
 
-/** `'id': … '#RRGGBB'` pairs inside a text, sorted by id, as "id=#RRGGBB" lines. */
-function colours(text: string, pattern: RegExp): string {
-  const pairs = [...text.matchAll(pattern)].map((m) => `${m[1]}=${m[2]!.toUpperCase()}`)
-  if (!pairs.length) throw new Error('no colours found: has the code moved?')
-  return pairs.sort().join('\n')
-}
-
-/** A top-level object literal, from its name to the closing brace at the start of a line. */
-function block(text: string, name: string): string {
-  const m = text.match(new RegExp(`${name}\\b[^=]*=\\s*\\{([\\s\\S]*?)\\n\\}`))
-  if (!m) throw new Error(`${name} not found: has the code moved?`)
-  return m[1]!
-}
-
 function ownerHeader(text: string): string {
   const m = text.match(/OWNER_HEADER\s*=\s*'([^']+)'/)
   if (!m) throw new Error('OWNER_HEADER not found: has the code moved?')
@@ -53,23 +39,14 @@ const CHECKS: Check[] = [
   { name: 'community.ts', web: 'app/shared/community.ts', api: 'src/domain/community.ts' },
   { name: 'api.ts', web: 'app/shared/api.ts', api: 'src/domain/api.ts' },
   { name: 'check-shared.ts', web: 'scripts/check-shared.ts', api: 'scripts/check-shared.ts' },
-  {
-    name: 'tag colours',
-    web: 'app/shared/tags.ts',
-    api: 'src/domain/story.ts',
-    pick: {
-      web: (s) => colours(block(s, 'TAG_STYLE'), /'([a-z-]+)':\s*\{\s*color:\s*'(#[0-9A-Fa-f]{6})'/g),
-      api: (s) => colours(block(s, 'TAG_COLOR'), /'([a-z-]+)':\s*'(#[0-9A-Fa-f]{6})'/g),
-    },
-  },
+  { name: 'storyCard.ts', web: 'app/shared/storyCard.ts', api: 'src/domain/storyCard.ts' },
+  { name: 'swatches.ts', web: 'app/shared/swatches.ts', api: 'src/domain/swatches.ts' },
   {
     name: 'owner key header',
     web: 'app/shared/owner.ts',
     api: 'src/http/owner.ts',
     pick: { web: ownerHeader, api: ownerHeader },
   },
-  // Zone colours (tiers.ts / ZONE_COLOR in story.ts) are knowingly out of step:
-  // add them here once the API's story card gets the new colours.
 ]
 
 const lf = (s: string): string => s.replace(/\r\n/g, '\n')

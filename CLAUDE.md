@@ -5,10 +5,10 @@ Backend of remember.me ("The Living Wall"): frames on the wall, holds while a bu
 ## Rules that matter
 
 - **Never merge to `main` without the owner's explicit yes.** Render redeploys after green CI and runs new migrations on start against the test database; there is no rollback of a migration.
-- **Never edit an applied migration.** Add the next numbered file in `db/migrations/` (now up to `017_…`). Each file runs once, in one transaction (`src/db/migrate.ts`, table `schema_migrations`).
+- **Never edit an applied migration.** Add the next numbered file in `db/migrations/` (now up to `018_…`). Each file runs once, in one transaction (`src/db/migrate.ts`, table `schema_migrations`).
 - Anything that must be atomic (holds, activation, expiry, gifts, communities, numbering) lives in SQL functions in the migrations, not in TypeScript. To change such a function, `create or replace` it in a new migration.
 - The server is the source of truth for prices, zones and who may buy what. Never trust a price, zone or community sent by a client.
-- `src/domain/wall.ts`, `profile.ts`, `community.ts`, `api.ts` are byte-identical to the web repo's `app/shared/` copies. Change both, test both. `api.ts` is the contract: every answer is typed by it (`satisfies`, typed `frameView`), every error goes through `fail(code)` (`src/http/errors.ts`) with a code from `ApiErrorCode`; times as ISO strings.
+- `src/domain/wall.ts`, `profile.ts`, `community.ts`, `api.ts`, `storyCard.ts`, `swatches.ts` are byte-identical to the web repo's `app/shared/` copies. Change both, test both. `api.ts` is the contract: every answer is typed by it (`satisfies`, typed `frameView`), every error goes through `fail(code)` (`src/http/errors.ts`) with a code from `ApiErrorCode`; times as ISO strings.
 - Only erasable TypeScript: no enums, namespaces or parameter properties; `import type` for types; `.ts` extensions in relative imports. No build step.
 
 ## Commands
@@ -33,7 +33,7 @@ Before a PR: `npm run typecheck` and `npm test`. CI (`.github/workflows/ci.yml`)
 - `src/routes/` — one Fastify plugin per topic, each gets `RouteDeps`: `wall.ts` (stats, the light wall `/wall/cells`, frames in a window, recent, unwrapped, countries, pricing, live, holds), `frames.ts` (card by id / number, story.jpg, reports), `photos.ts`, `reservations.ts` (`/price`, `/reservations`, payment webhook), `me.ts` (`/me/frames`, `/me/country`), `profiles.ts` (public profiles, handles, `/frames/:id/profile`, `/me/profile`), `communities.ts` (top, plate, `/me/communities`), `ranks.ts` (`/ranks/buyers`, `/me/rank`), `gifts.ts`, `sandbox.ts`.
 - `src/http/` — helpers for routes: `owner.ts` (`OWNER_HEADER`, `ownerOf`: the `x-owner-key` header → sha256 → `owner_of()`), `frames.ts` (`FRAME_COLUMNS`, `frameView`, `photoExists`), `cache.ts` (`cached(ttl, load)`: one answer per key shared a few seconds, for polled endpoints), `schemas.ts` (shared JSON schemas), `errors.ts` (`fail(code, more)`: an error answer with a code from the contract).
 - `src/config.ts` — env vars: `DATABASE_URL`, `CORS_ORIGINS`, `RESERVATION_MINUTES`, `CAPTCHA_SECRET` (empty = skipped), `PAYMENT_PROVIDER` (empty = 503 `payments_unavailable`, `sandbox` = fake checkout), `API_PUBLIC_URL` / `RENDER_EXTERNAL_URL`, `FRONTEND_URL`, `STORY_SITE_LABEL`, `STORAGE` + `S3_*` (object storage, see README).
-- `src/domain/` — pure rules with tests: `wall.ts` (zones, prices, waves, heart, tags), `story.ts` (the 9:16 story card, SVG + sharp + bundled Inter in `assets/fonts`), `photo.ts`, `profile.ts`, `community.ts`, `country.ts`.
+- `src/domain/` — pure rules with tests: `wall.ts` (zones, prices, waves, heart, tags), `story.ts` (draws the 9:16 story card with sharp: the art in `assets/story`, printed by the web repo's `npm run story-art`, and the bundled fonts in `assets/fonts`), `storyCard.ts` (where everything on it goes), `swatches.ts`, `photo.ts`, `profile.ts`, `community.ts`, `country.ts`.
 - `src/stories.ts` — story-card render queue (the queue is the DB: paid frames without a card; a row in `frame_stories` per card, its bytes there or in the bucket).
 - `src/moveToStore.ts` — on start with object storage on: moves photos and cards still in Postgres to the bucket.
 - `src/milestones.ts` — sales per zone and milestones (`wallNow`).
@@ -53,5 +53,4 @@ After a deploy, add a few lines to the matching doc in `../docs/` and tick the i
 
 ## Known open items
 
-- `story.ts` `ZONE_COLOR` still has the old zone colours. New ones (web `app/shared/tiers.ts`): Chambers `#CF312A`, Arteries `#4D8BFF`, Veins `#3FBF7A`, Capillaries `#C9C3C6`. Deploy only with the owner's yes.
 - Not wired: real payment provider, captcha provider, photo moderation. Object storage is coded but off until R2 is set up on Render (README). Hiding a frame does not delete its bucket objects yet.
