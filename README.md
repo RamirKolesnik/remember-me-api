@@ -54,7 +54,7 @@ The frame goes live at once and gets its number and story card like any other. A
 
 Every frame that goes live gets a number (`I'm #4,812 on the wall. Forever.`), handed out by a trigger in `db/migrations/003_frame_numbers_and_stories.sql` in the order frames are activated.
 
-`src/domain/story.ts` draws the 9:16 card with sharp: the photo (or initials), name, caption, cell and zone. Both templates are the dark Living Wall; the heart's card glows red. Text is set with the bundled Inter font (`assets/fonts`, SIL OFL), so cards look the same on every server.
+`src/domain/story.ts` draws the 9:16 card with sharp: the site's leather folio over the wall, with the number, the photo in pewter (or the initials), the name, and a wax seal for every tag. The neighbours on the wall behind are made up. Where everything goes is in `src/domain/storyCard.ts`, shared with the site; the art is small PNGs in `assets/story`, printed by `npm run story-art` in the web repo. Text is set with the bundled fonts (`assets/fonts`, all SIL OFL: Inter, Jacquard 12, Doto, Pixelify Sans), so cards look the same on every server.
 
 After a payment the server renders the card in the background and keeps it in `frame_stories`. A card that isn't ready yet is rendered when someone asks for it. The queue is the database (paid frames with no card), so a restart loses nothing; it may move to BullMQ with Redis later. With object storage on (below) cards go to the bucket and `/frames/:id/story.jpg` redirects there. `STORY_SITE_LABEL` sets the site name printed on the card (default: `FRONTEND_URL` without the scheme).
 

@@ -1,256 +1,150 @@
-// The 9:16 story card of a frame: a 1080×1920 JPEG for Instagram, TikTok and friends.
-// Shapes are drawn as SVG; text is set by Pango with the bundled Inter font, so
-// the card looks the same on every server, whatever fonts it has installed.
-import sharp, { type OverlayOptions } from 'sharp'
+// The 9:16 story card of a frame, "the charter": a 1080×1920 JPEG for
+// Instagram, TikTok and friends. Where everything goes is shared with the site
+// (storyCard.ts). The art is the site's own, printed there into small PNGs
+// (assets/story, `npm run story-art` in the web repo) and blown up here. Text
+// is set by Pango with the bundled fonts, so the card looks the same on every
+// server, whatever fonts it has installed.
+import sharp, { type OverlayOptions, type Sharp } from 'sharp'
+import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { HEART as WALL_HEART, type Tag, type TagId } from './wall.ts'
+import { STORY, STORY_ART, STORY_DARK, storyPlan, type StoryCard, type StoryFace, type StoryLine } from './storyCard.ts'
+import { swatchOf } from './swatches.ts'
+import { zoneOfFrame, type ZoneId } from './wall.ts'
 
-export const STORY_W = 1080
-export const STORY_H = 1920
+export const STORY_W = STORY.w
+export const STORY_H = STORY.h
 export const STORY_MIME = 'image/jpeg'
 
-const FONT_DIR = join(import.meta.dirname, '..', '..', 'assets', 'fonts')
-const REGULAR = join(FONT_DIR, 'Inter-Regular.otf')
-const SEMIBOLD = join(FONT_DIR, 'Inter-SemiBold.otf')
+const ASSETS = join(import.meta.dirname, '..', '..', 'assets')
 
-/** Same swatches as the website, so a frame without a photo looks the same everywhere. */
-const PALETTE: readonly [string, string][] = [
-  ['#C9C3F0', '#3C3489'], ['#F4C0D1', '#72243E'], ['#9FE1CB', '#085041'],
-  ['#FAC775', '#633806'], ['#B5D4F4', '#0C447C'], ['#F5C4B3', '#712B13'],
-  ['#C0DD97', '#27500A'], ['#D3D1C7', '#444441'],
-]
+/** The rings of the living wall, from the heart out, as on the site (tiers.ts). */
+const ZONE_NAME: Record<ZoneId, string> = { 1: 'Chambers', 2: 'Arteries', 3: 'Veins', 4: 'Capillaries' }
 
-// The rings of the living wall, from the heart out, in the same colours as on the site (tiers.ts).
-const ZONE_LABEL: Record<number, string> = { 1: 'Chambers', 2: 'Arteries', 3: 'Veins', 4: 'Capillaries' }
-export const ZONE_COLOR: Record<number, string> = { 0: '#FF3B52', 1: '#FF4D8D', 2: '#FF5A4E', 3: '#6F7CFF', 4: '#C7A4B3' }
-/** Tag colours, as on the site (app/shared/tags.ts). */
-export const TAG_COLOR: Record<TagId, string> = {
-  'founder': '#FF3B52', 'first-wave': '#5ED3C4', 'first-in-zone': '#8BDB96',
-  'last-spot': '#FF9F43', 'lucky': '#FFD27A', 'heart-neighbour': '#FF8FA2',
+export interface StoryFrame extends Omit<StoryCard, 'zone'> {
+  id: number
+  photo: Buffer | null
 }
 
-export interface StoryFrame {
-  id: number
-  number: number | null
-  x: number
-  y: number
-  size: number
-  /** 0 is the heart. */
-  zone: number
-  name: string
-  photo: Buffer | null
-  /** Shown at the bottom of the card, e.g. "remember.me" or the site's host and path. */
-  siteLabel: string
-  /** Founder, lucky number and friends (tagsOf in wall.ts), shown as pills after the zone. */
-  tags?: readonly Tag[]
+export const initialsOf = (name: string) =>
+  name.trim().split(/\s+/).map((w) => [...w][0] ?? '').join('').slice(0, 2).toUpperCase() || '?'
+
+// ---- words ----
+
+/**
+ * `rise`: from the top of a line's picture (see `text`) down to its baseline;
+ * `lean`: how far right of the middle its words come out. In font sizes.
+ */
+const FACES: Record<StoryFace, { family: string; file: string; rise: number; lean?: number }> = {
+  regular: { family: 'Inter', file: 'Inter-Regular.otf', rise: 1.925 },
+  semibold: { family: 'Inter SemiBold', file: 'Inter-SemiBold.otf', rise: 1.925 },
+  // The comma: without it Pango reads the 12 as a size.
+  blackletter: { family: 'Jacquard 12,', file: 'Jacquard12-Regular.ttf', rise: 1.24 },
+  number: { family: 'Doto Black', file: 'Doto-Black.ttf', rise: 1.385, lean: 0.05 },
+  pixel: { family: 'Pixelify Sans', file: 'PixelifySans-Regular.ttf', rise: 1.275 },
 }
 
 const escXml = (s: string) =>
   s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[c]!)
 
-export const initialsOf = (name: string) =>
-  name.trim().split(/\s+/).map((w) => [...w][0] ?? '').join('').slice(0, 2).toUpperCase() || '?'
-
-/** "I'm heartbeat #4,812.\nForever." */
-export function storyCaption(f: Pick<StoryFrame, 'number' | 'zone'>): string {
-  if (f.zone === 0) return 'I own the heart of the wall.\nForever.'
-  if (f.number) return `I'm heartbeat #${f.number.toLocaleString('en-US')}.\nForever.`
-  return "I'm on the wall.\nForever."
-}
-
-/** The grey pill under the tags: where the frame is. */
-export function storyMeta(f: Pick<StoryFrame, 'x' | 'y' | 'size' | 'zone'>): string {
-  if (f.zone === 0) return `The center of the wall · ${WALL_HEART.w}×${WALL_HEART.h} · one of one`
-  return `Cell (${f.x}, ${f.y})`
-}
-
-/** The coloured pills: the zone first, then the frame's tags. */
-export function storyTags(f: Pick<StoryFrame, 'zone' | 'tags'>): { label: string; color: string }[] {
-  const pills = f.zone === 0 ? [] : [{ label: ZONE_LABEL[f.zone] ?? `Zone ${f.zone}`, color: ZONE_COLOR[f.zone] ?? '#C7A4B3' }]
-  for (const t of f.tags ?? []) pills.push({ label: t.label, color: TAG_COLOR[t.id] })
-  return pills
-}
-
-interface TextOpts {
-  font: 'regular' | 'semibold'
-  /** Point size at 72 dpi, which is pixels. */
-  px: number
-  color: string
-  width: number
-  letterSpacing?: number
-}
-
-/** One block of centred, word-wrapped text as a transparent PNG. */
-async function text(content: string, o: TextOpts): Promise<{ png: Buffer; width: number; height: number }> {
-  const spacing = o.letterSpacing ? ` letter_spacing="${Math.round(o.letterSpacing * 1024)}"` : ''
-  const family = o.font === 'semibold' ? 'Inter SemiBold' : 'Inter'
+async function pango(markup: string, face: StoryFace, px: number) {
+  const { family, file } = FACES[face]
   const { data, info } = await sharp({
-    text: {
-      text: `<span foreground="${o.color}"${spacing}>${escXml(content)}</span>`,
-      font: `${family} ${o.px}`,
-      fontfile: o.font === 'semibold' ? SEMIBOLD : REGULAR,
-      width: o.width,
-      align: 'centre',
-      wrap: 'word-char',
-      rgba: true,
-      dpi: 72,
-      spacing: Math.round(o.px * 0.18),
-    },
+    text: { text: markup, font: `${family} ${px}`, fontfile: join(ASSETS, 'fonts', file), rgba: true, dpi: 72 },
   }).png().toBuffer({ resolveWithObject: true })
-  return { png: data, width: info.width, height: info.height }
+  return { data, width: info.width, height: info.height }
 }
 
-/** The largest size, down to `min`, at which the text fits in `maxLines` lines. */
-async function fittedText(content: string, o: TextOpts & { min: number; maxLines: number }) {
-  let px = o.px
-  for (;;) {
-    const t = await text(content, { ...o, px })
-    const lines = Math.round(t.height / (px * 1.38))
-    if (lines <= o.maxLines || px <= o.min) return t
-    px = Math.max(o.min, Math.round(px * 0.86))
+const widthOf = async (text: string, face: StoryFace, px: number) => (await pango(escXml(text), face, px)).width
+
+/**
+ * One line of text as a transparent PNG. Pango crops it to its ink, which
+ * loses the baseline: an unseen bar twice the size at both ends makes the top
+ * the same for all words, and keeps the middle in the middle.
+ */
+function text(s: string, face: StoryFace, px: number, color: string) {
+  const bar = '<span size="200%" fgalpha="1">|</span>'
+  return pango(`<span foreground="${color}">${bar}${escXml(s)}${bar}</span>`, face, px)
+}
+
+/** A line's words centred on the card, over their dark copy. */
+async function lineLayers(l: StoryLine): Promise<OverlayOptions[]> {
+  const at = async (color: string, down: number): Promise<OverlayOptions> => {
+    const img = await text(l.text, l.face, l.px, color)
+    const { rise, lean = 0 } = FACES[l.face]
+    return { input: img.data, left: Math.round((STORY_W - img.width) / 2 - lean * l.px), top: Math.round(l.y + down - rise * l.px) }
   }
+  return Promise.all([...(l.drop ? [at(STORY_DARK, l.drop)] : []), at(l.color, 0)])
 }
 
-async function avatar(f: StoryFrame, side: number, radius: number): Promise<Buffer> {
-  const mask = Buffer.from(`<svg width="${side}" height="${side}"><rect width="${side}" height="${side}" rx="${radius}"/></svg>`)
-  let square: Buffer
+// ---- pictures ----
+
+const read = new Map<string, Promise<Buffer>>()
+/** A picture of the art, read once. */
+function art(name: string): Promise<Buffer> {
+  let p = read.get(name)
+  if (!p) {
+    read.set(name, p = readFile(join(ASSETS, 'story', `${name}.png`)))
+    p.catch(() => read.delete(name))
+  }
+  return p
+}
+
+/** Art blown up to px, its pixels square. */
+const blow = (img: Sharp, w: number, h: number) =>
+  img.resize(w * STORY_ART.u, h * STORY_ART.u, { kernel: 'nearest' }).png({ compressionLevel: 1 }).toBuffer()
+
+/** The photo cut to a square, or the frame's swatch with the initials: what the site shows without one. */
+async function face(f: StoryFrame, side: number): Promise<Buffer> {
   if (f.photo) {
     try {
-      square = await sharp(f.photo).rotate().resize(side, side, { fit: 'cover' }).toBuffer()
-    } catch {
-      square = await initialsSquare(f, side)
-    }
-  } else {
-    square = await initialsSquare(f, side)
+      return await sharp(f.photo).rotate().resize(side, side, { fit: 'cover' }).png({ compressionLevel: 1 }).toBuffer()
+    } catch { /* a broken photo: the initials */ }
   }
-  return sharp(square).ensureAlpha().composite([{ input: mask, blend: 'dest-in' }]).png().toBuffer()
-}
-
-async function initialsSquare(f: StoryFrame, side: number): Promise<Buffer> {
-  const [bg, ink] = f.zone === 0 ? ['#FAECE7', '#D85A30'] : PALETTE[f.id % PALETTE.length]!
-  const letters = await text(initialsOf(f.name), { font: 'semibold', px: Math.round(side * 0.36), color: ink, width: side })
-  return sharp({ create: { width: side, height: side, channels: 4, background: bg } })
-    .composite([{ input: letters.png, top: Math.round((side - letters.height) / 2), left: Math.round((side - letters.width) / 2) }])
+  const [color, ink] = swatchOf(f.id, f.x, f.y, f.size)
+  const px = Math.round(side * 0.36)
+  const letters = await text(initialsOf(f.name), 'semibold', px, ink)
+  return sharp({ create: { width: side, height: side, channels: 4, background: color } })
+    .composite([{
+      input: letters.data,
+      left: Math.round((side - letters.width) / 2),
+      // The capitals' middle in the middle.
+      top: Math.round(side / 2 + px * 0.364 - FACES.semibold.rise * px),
+    }])
     .png().toBuffer()
-}
-
-interface Theme {
-  ground: string
-  grid: string
-  ink: string
-  muted: string
-  accent: string
-  pillFill: string
-  pillLine: string
-  frameFill: string
-  glow: string | null
-}
-
-// The Living Wall: a dark body with red blood in the seams. The heart's own
-// card glows red around the owner's photo.
-const LIGHT: Theme = {
-  ground: '#0B0709', grid: '#2A1218', ink: '#F6ECEE', muted: '#A3919A', accent: '#FF5C77',
-  pillFill: '#1A1014', pillLine: '#3A2229', frameFill: '#FFFFFF', glow: null,
-}
-const HEART: Theme = {
-  ground: '#0B0709', grid: '#3A121C', ink: '#FFFFFF', muted: '#C9AFB7', accent: '#FF8FA2',
-  pillFill: '#22121A', pillLine: '#5A1F2C', frameFill: '#FF3B52', glow: '#FF3B52',
 }
 
 /** Renders the story card. Pure: same input, same picture. */
 export async function renderStory(f: StoryFrame): Promise<Buffer> {
-  const heart = f.zone === 0
-  const t = heart ? HEART : LIGHT
-  const W = STORY_W, H = STORY_H
-  const border = 24, radius = 40, ay = 420
+  const { u, w, h, seal } = STORY_ART
+  const plan = await storyPlan({ ...f, zone: ZONE_NAME[zoneOfFrame(f.x, f.y, f.size).id] }, widthOf)
 
-  // Instagram covers ~250 px at the top and bottom with its own UI: everything
-  // that matters sits between y = 230 and y = 1680.
-  const [brand, kicker, name, caption, meta, site] = await Promise.all([
-    text('The Living Wall', { font: 'semibold', px: 46, color: t.ink, width: 900, letterSpacing: -0.5 }),
-    text(heart ? 'THE HEART OF THE WALL' : 'EVERY FACE IS A HEARTBEAT', { font: 'semibold', px: 28, color: heart ? t.accent : (ZONE_COLOR[f.zone] ?? t.accent), width: 900, letterSpacing: 4 }),
-    fittedText(f.name, { font: 'semibold', px: 92, min: 56, maxLines: 2, color: t.ink, width: 920, letterSpacing: -1 }),
-    text(storyCaption(f), { font: 'regular', px: 56, color: t.ink, width: 960 }),
-    text(storyMeta(f), { font: 'regular', px: 32, color: t.muted, width: 900 }),
-    text(`Claim your spot · ${f.siteLabel}`, { font: 'regular', px: 30, color: t.muted, width: 940 }),
-  ])
-
-  // Tag pills, wrapped into centred rows.
-  const tagTexts = await Promise.all(storyTags(f).map(async (p) =>
-    ({ ...p, img: await text(p.label, { font: 'semibold', px: 30, color: p.color, width: 900 }) })))
-  const TAG_PAD = 28, TAG_GAP = 16, TAG_MAX_W = 960
-  const tagH = tagTexts.length ? Math.max(...tagTexts.map((t) => t.img.height)) + 24 : 0
-  const rows: (typeof tagTexts)[] = []
-  for (const t of tagTexts) {
-    const row = rows[rows.length - 1]
-    const w = (r: typeof tagTexts) => r.reduce((s, x) => s + x.img.width + TAG_PAD * 2, 0) + TAG_GAP * (r.length - 1)
-    if (row && w([...row, t]) <= TAG_MAX_W) row.push(t)
-    else rows.push([t])
+  const wall = async () => {
+    const [ground, pages, ...seals] = await Promise.all([art('ground'), art('pages'), ...plan.seals.map((s) => art(`seal-${s.id}-${s.hang}`))])
+    const flat = await sharp(ground)
+      .composite([...seals.map((input, i) => ({ input, left: plan.seals[i]!.x, top: seal.y })), { input: pages!, left: 0, top: 0 }])
+      .png().toBuffer()
+    return blow(sharp(flat), w, h)
   }
-  const tagsBlock = rows.length ? rows.length * tagH + (rows.length - 1) * TAG_GAP + 28 : 0
+  const frame = async () => {
+    const img = sharp(await art(`frame-${plan.frame.photo}`))
+    const size = await img.metadata()
+    return blow(img, size.width, size.height)
+  }
+  const boxes = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${STORY_W}" height="${STORY_H}" shape-rendering="crispEdges">${
+    plan.boxes.map((b) => `<rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" fill="${b.color}"/>`).join('')}</svg>`)
 
-  // The photo shrinks when a long name needs a second line or the tags two rows.
-  const pillH = meta.height + 36, pillW = meta.width + 64
-  const below = border + 64 + name.height + 40 + caption.height + 48 + tagsBlock + pillH
-  const side = Math.min(640, 1580 - ay - border - below)
-  const ax = Math.round((W - side) / 2)
-  const nameY = ay + side + border + 64
-  const captionY = nameY + name.height + 40
-  const tagsY = captionY + caption.height + 48
-  const pillY = tagsY + tagsBlock
-  const tagShapes: string[] = []
-  const tagImages: OverlayOptions[] = []
-  rows.forEach((row, i) => {
-    const rowW = row.reduce((s, x) => s + x.img.width + TAG_PAD * 2, 0) + TAG_GAP * (row.length - 1)
-    let x = (W - rowW) / 2
-    const y = tagsY + i * (tagH + TAG_GAP)
-    for (const t of row) {
-      const w = t.img.width + TAG_PAD * 2
-      tagShapes.push(`<rect x="${x}" y="${y}" width="${w}" height="${tagH}" rx="${tagH / 2}" fill="${t.color}" fill-opacity=".16" stroke="${t.color}" stroke-opacity=".55" stroke-width="2"/>`)
-      tagImages.push({ input: t.img.png, top: Math.round(y + (tagH - t.img.height) / 2), left: Math.round(x + TAG_PAD) })
-      x += w + TAG_GAP
-    }
-  })
-  const face = await avatar(f, side, radius)
-
-  const glow = t.glow
-    ? `<radialGradient id="g" cx="50%" cy="${(ay + side / 2) / H * 100}%" r="60%"><stop offset="0" stop-color="${t.glow}" stop-opacity=".45"/><stop offset="1" stop-color="${t.glow}" stop-opacity="0"/></radialGradient>`
-    : ''
-  const bg = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}">
-  <defs>
-    <pattern id="cells" width="40" height="40" patternUnits="userSpaceOnUse">
-      <path d="M40 0H0V40" fill="none" stroke="${t.grid}" stroke-width="2"/>
-    </pattern>
-    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
-      <feDropShadow dx="0" dy="24" stdDeviation="32" flood-color="#18171C" flood-opacity="${heart ? 0.6 : 0.16}"/>
-    </filter>
-    ${glow}
-  </defs>
-  <rect width="${W}" height="${H}" fill="${t.ground}"/>
-  <rect width="${W}" height="${H}" fill="url(#cells)"/>
-  ${glow ? `<rect width="${W}" height="${H}" fill="url(#g)"/>` : ''}
-  <rect x="${ax - border}" y="${ay - border}" width="${side + border * 2}" height="${side + border * 2}" rx="${radius + border}"
-        fill="${t.frameFill}" filter="url(#shadow)"/>
-  <rect x="${(W - pillW) / 2}" y="${pillY}" width="${pillW}" height="${pillH}" rx="${pillH / 2}"
-        fill="${t.pillFill}" stroke="${t.pillLine}" stroke-width="2"/>
-  ${tagShapes.join('\n  ')}
-</svg>`)
-
-  const centred = (img: { png: Buffer; width: number }, top: number) =>
-    ({ input: img.png, top: Math.round(top), left: Math.round((W - img.width) / 2) })
-
-  return sharp(bg)
+  const [ground, photo, rails, ...lines] = await Promise.all([
+    wall(), face(f, plan.photo.side), frame(), ...plan.lines.map(lineLayers),
+  ])
+  return sharp(ground)
     .composite([
-      centred(brand, 236),
-      centred(kicker, 306),
-      { input: face, top: ay, left: ax },
-      centred(name, nameY),
-      centred(caption, captionY),
-      ...tagImages,
-      centred(meta, pillY + 18),
-      centred(site, 1640),
+      { input: photo, left: plan.photo.x, top: plan.photo.y },
+      { input: rails, left: plan.frame.x * u, top: plan.frame.y * u },
+      { input: boxes, left: 0, top: 0 },
+      ...lines.flat(),
     ])
-    .flatten({ background: t.ground })
-    .jpeg({ quality: 88, mozjpeg: true })
+    .flatten({ background: STORY_DARK })
+    // Whole colour, not halved: red pixel art smears without it.
+    .jpeg({ quality: 88, chromaSubsampling: '4:4:4', mozjpeg: true })
     .toBuffer()
 }

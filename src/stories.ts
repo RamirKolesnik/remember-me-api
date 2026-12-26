@@ -7,7 +7,7 @@
 import type pg from 'pg'
 import { newStoryObject, OBJECT_CACHE, photoObject, type ObjectStore } from './adapters/storage.ts'
 import { renderStory, STORY_MIME } from './domain/story.ts'
-import { tagsOf } from './domain/wall.ts'
+import { cardTagsOf } from './domain/wall.ts'
 import { wallNow } from './milestones.ts'
 
 export interface Stories {
@@ -32,7 +32,6 @@ interface StoryRow {
   x: number
   y: number
   size: number
-  zone: number
   name: string
   photo_key: string | null
   /** null with a photo_key: the photo is in the bucket. */
@@ -55,7 +54,7 @@ export function createStories(opts: {
 
   async function render(id: number): Promise<Buffer | null> {
     const { rows } = await db.query<StoryRow>(
-      `select f.id, f.number, f.x, f.y, f.size, f.zone, f.name, f.photo_key, p.data as photo
+      `select f.id, f.number, f.x, f.y, f.size, f.name, f.photo_key, p.data as photo
        from frames f left join photos p on p.id = f.photo_key
        where f.id = $1 and f.status = 'active' and f.gift_state is distinct from 'wrapped'`, [id],
     )
@@ -63,12 +62,10 @@ export function createStories(opts: {
     if (!r) return null
     // Fresh milestones, so the frame that was first in its zone or took the last spot gets its tag.
     const { milestones } = await wallNow(db)
-    const tags = tagsOf({ number: r.number, x: r.x, y: r.y, size: r.size }, milestones)
+    const tags = cardTagsOf({ number: r.number, x: r.x, y: r.y, size: r.size }, milestones)
     const photo = r.photo ?? (r.photo_key && store ? await store.get(photoObject(r.photo_key)) : null)
     const data = await renderStory({
-      tags,
-      id: Number(r.id), number: r.number, x: r.x, y: r.y, size: r.size, zone: r.zone, name: r.name,
-      photo, siteLabel,
+      id: Number(r.id), number: r.number, x: r.x, y: r.y, size: r.size, name: r.name, tags, photo, site: siteLabel,
     })
     const objectKey = store ? newStoryObject(id) : null
     if (objectKey) await store!.put(objectKey, data, { mime: STORY_MIME, cacheControl: OBJECT_CACHE })
