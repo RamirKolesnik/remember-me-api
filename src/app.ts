@@ -14,6 +14,7 @@ import { giftRoutes } from './routes/gifts.ts'
 import { meRoutes } from './routes/me.ts'
 import { photoRoutes } from './routes/photos.ts'
 import { profileRoutes } from './routes/profiles.ts'
+import { rankRoutes } from './routes/ranks.ts'
 import { reservationRoutes } from './routes/reservations.ts'
 import { sandboxRoutes } from './routes/sandbox.ts'
 import { wallRoutes } from './routes/wall.ts'
@@ -52,7 +53,7 @@ export async function buildApp(deps: Deps, opts: { logger?: boolean } = {}): Pro
   const photoBase = store ? store.url(photoObject('')) : `${config.publicUrl}/photos/`
   const routeDeps: RouteDeps = { ...deps, photoBase, feeds: feeds(db, photoBase) }
   for (const routes of [
-    wallRoutes, frameRoutes, photoRoutes, reservationRoutes, meRoutes, profileRoutes, communityRoutes, giftRoutes,
+    wallRoutes, frameRoutes, photoRoutes, reservationRoutes, meRoutes, profileRoutes, communityRoutes, rankRoutes, giftRoutes,
   ]) {
     await app.register(routes, routeDeps)
   }

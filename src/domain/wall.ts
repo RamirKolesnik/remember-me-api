@@ -309,6 +309,24 @@ export function formatUsd(cents: number): string {
   })
 }
 
+// Points: the buyers' ranking (the owner's decision, 26.12.2026). Only the
+// zone counts: not the price paid (it grows, so early buyers would lose) and
+// not the tags. A frame bought for oneself counts for its buyer; a gift counts
+// for nobody, and the heart is out of it.
+
+/** Points one frame gives its buyer, by zone. */
+export const ZONE_POINTS: Readonly<Record<ZoneId, number>> = { 1: 100, 2: 10, 3: 5, 4: 3 }
+
+/** How many frames someone has in each zone. */
+export type ZoneCounts = Readonly<Record<ZoneId, number>>
+
+/** Points of a buyer with this many frames in each zone. */
+export const pointsOf = (n: ZoneCounts): number => ZONES.reduce((s, z) => s + n[z.id] * ZONE_POINTS[z.id], 0)
+
+/** The ranking's order: most points first; between equals, whoever got there first (their last purchase, ms). */
+export const byPoints = (a: { points: number; reachedAt: number }, b: { points: number; reachedAt: number }): number =>
+  b.points - a.points || a.reachedAt - b.reachedAt
+
 const TLDS = 'com|net|org|io|ru|uz|me|co|app|dev|xyz|info|link|ly|gg|tv|ai|site|online|store|shop|biz|us|uk|de|fr|kz|ua|by|to|cc|so|in|eu|page|live|club|pro|top'
 const LINK_PATTERNS: readonly RegExp[] = [
   /https?:\/\//i,
