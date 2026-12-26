@@ -30,6 +30,8 @@ Backend of remember.me: frames on a 1000×1000 wall, holds while a buyer pays, p
 | GET | `/profiles/:handle` | a public profile: name, bio, photo and every live frame of its owner key (with `beatAt`); never the gifts it gave. Every key has one from its first frame on (migration 017) |
 | GET | `/handles/:handle` | is a handle free (`available`, `error`: `handle_taken`, `handle_reserved`, …) |
 | GET | `/communities?limit&q` | the communities' top, most members first (default 10, up to 50); with `q`, only those whose name has that text in it, wherever they stand (each with its own `place`; the whole name, then its start, then a word's start, then anywhere). `total`: every community |
+| GET | `/ranks/buyers?limit` | the buyers with the most points (`ZONE_POINTS` in `wall.ts`: only the zone of the frames they bought for themselves counts, gifts count for nobody), with their public profile and frames by zone (default 50, up to 100); shared for 15 s |
+| GET | `/me/rank` | the owner key's own place in that ranking (`rank: null` before it buys a frame for itself), `of` how many |
 | GET | `/communities/:id` | a community's plate: name, description, members, place of how many, its head frame |
 | GET/PUT | `/me/profile` | the owner key's own profile (`profile: null` before its first frame): read or change (`handle`, `name`, `bio`; the picture: `photoKey` from `POST /photos` or `photoFrameId`, neither keeps it). Always public: there is no taking it down |
 

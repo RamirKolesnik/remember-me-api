@@ -1,9 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  CELL_PX, cellsOf, cellsToHeart, containsLink, formatUsd, HEART, HEART_ART, HEART_CELLS, HEART_COLORS, HEART_GLOW_CELLS,
+  byPoints, CELL_PX, cellsOf, cellsToHeart, containsLink, formatUsd, HEART, HEART_ART, HEART_CELLS, HEART_COLORS, HEART_GLOW_CELLS,
   HEART_PRICE_FROM, isFounder, isHeart, isHeartArea, isHeartCell, isHeartGlow, isOpenCell, NOTHING_SOLD,
-  overlapsHeart, placementError, WALL_SIZE, priceOf, pricing, zoneOfCell, zoneOfFrame, zonePrice, ZONES,
+  overlapsHeart, placementError, pointsOf, WALL_SIZE, priceOf, pricing, zoneOfCell, zoneOfFrame, ZONE_POINTS, zonePrice, ZONES,
 } from '../src/domain/wall.ts'
 
 test('zones are nested squares around the center', () => {
@@ -143,4 +143,15 @@ test('the first 1,000 frames are founders', () => {
   assert.ok(!isFounder(1001) && !isFounder(null) && !isFounder(0))
   assert.equal(pricing({ 1: 300, 2: 500, 3: 0, 4: 0 }).foundersLeft, 200)
   assert.equal(pricing({ 1: 900, 2: 500, 3: 0, 4: 0 }).foundersLeft, 0)
+})
+
+test('points: only the zone counts, and equals keep the order they got there in', () => {
+  assert.deepEqual(ZONE_POINTS, { 1: 100, 2: 10, 3: 5, 4: 3 })
+  assert.equal(pointsOf(NOTHING_SOLD), 0)
+  assert.equal(pointsOf({ 1: 1, 2: 2, 3: 3, 4: 4 }), 100 + 20 + 15 + 12)
+  // The closer to the heart, the more a dollar brings, at the opening prices.
+  const perDollar = ZONES.map((z) => ZONE_POINTS[z.id] / z.stepsCents[0]!)
+  assert.deepEqual(perDollar, [...perDollar].sort((a, b) => b - a))
+  const list = [{ id: 'late', points: 10, reachedAt: 9 }, { id: 'top', points: 100, reachedAt: 12 }, { id: 'early', points: 10, reachedAt: 3 }]
+  assert.deepEqual(list.sort(byPoints).map((b) => b.id), ['top', 'early', 'late'])
 })

@@ -4,7 +4,7 @@
 // Times are ISO strings, money is in cents.
 import type { SourceKind, CommunityTextError } from './community.ts'
 import type { HandleError } from './profile.ts'
-import type { Milestones, PlacementError, Sold, Wave, ZoneId } from './wall.ts'
+import type { Milestones, PlacementError, Sold, Wave, ZoneCounts, ZoneId } from './wall.ts'
 
 // ---- Errors -----------------------------------------------------------------
 
@@ -180,6 +180,27 @@ export interface CommunityAnswer {
   /** The public profile of the head's owner; null when the head frame has no owner key. */
   headHandle: string | null
 }
+
+// ---- Ranks ------------------------------------------------------------------
+
+/** A buyer in the ranking: their public profile and what they bought for themselves. */
+export interface BuyerRow {
+  /** 1 for the most points; no two buyers share a place (see byPoints in wall.ts). */
+  place: number
+  handle: string
+  name: string
+  photoUrl: string | null
+  /** pointsOf(zones). */
+  points: number
+  /** Frames bought for themselves, by zone. */
+  zones: ZoneCounts
+}
+
+/** GET /ranks/buyers?limit: most points first. */
+export interface BuyersTop { total: number; buyers: BuyerRow[] }
+
+/** GET /me/rank: the owner's own place, of how many buyers; null until they buy a frame for themselves. */
+export interface MyRankAnswer { rank: BuyerRow | null; of: number }
 
 // ---- The live poll ----------------------------------------------------------
 

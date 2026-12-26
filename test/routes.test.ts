@@ -28,6 +28,8 @@ const GIVER = '11111111-1111-4111-8111-111111111111'
 const GETTER = '22222222-2222-4222-8222-222222222222'
 const HEAD = '33333333-3333-4333-8333-333333333333'
 const MEMBER = '44444444-4444-4444-8444-444444444444'
+const CENTER = '55555555-5555-4555-8555-555555555555'
+const LATE = '66666666-6666-4666-8666-666666666666'
 
 let db: pg.Pool
 let stories: Stories
@@ -453,6 +455,42 @@ test('communities: nine settle round a frame, then its owner names it', { skip }
   // Renaming keeps it.
   const renamed = await name(HEAD, { frameId: head, name: 'Ci Night Owls' })
   assert.deepEqual([renamed.json().id, renamed.json().name], [c.id, 'Ci Night Owls'])
+})
+
+test('ranks: buyers by the zones of what they bought for themselves', { skip }, async () => {
+  await buy({ x: 520, y: 498, name: 'Center', photoKey }, CENTER)
+  await buy({ x: 360, y: 360, name: 'Late' }, LATE)
+  // A fresh app each time: the ranking is shared a few seconds.
+  const url = String(db.options.connectionString)
+  const ask = async (path: string, key?: string) => {
+    const app = await appOf(url, '')
+    try { return await get(app, path, { key }) } finally { await app.close() }
+  }
+  const top = async (q = '') => (await ask(`/ranks/buyers${q}`)).json()
+
+  // One in the Chambers beats nine in the Arteries. Head and Late are equal: Head was first.
+  // Not there: whoever only gave a gift or opened one, and a frame bought without a key.
+  const all = await top()
+  assert.equal(all.total, 4)
+  assert.deepEqual(all.buyers.map((b: { place: number; name: string; points: number }) => [b.place, b.name, b.points]),
+    [[1, 'Center', 100], [2, 'N', 90], [3, 'Head', 10], [4, 'Late', 10]])
+  assert.deepEqual(all.buyers.map((b: { zones: object }) => b.zones),
+    [{ 1: 1, 2: 0, 3: 0, 4: 0 }, { 1: 0, 2: 9, 3: 0, 4: 0 }, { 1: 0, 2: 1, 3: 0, 4: 0 }, { 1: 0, 2: 1, 3: 0, 4: 0 }])
+  assert.deepEqual([all.buyers[0].photoUrl, all.buyers[2].photoUrl], [`${API}/photos/${photoKey}`, null])
+  assert.equal((await json(shop, `/profiles/${all.buyers[0].handle}`)).name, 'Center', 'the handle opens the profile')
+  assert.deepEqual(await top('?limit=2'), { total: 4, buyers: all.buyers.slice(0, 2) })
+  assert.equal((await ask('/ranks/buyers?limit=0')).statusCode, 400)
+
+  // The owner's own place.
+  assert.equal((await ask('/me/rank')).statusCode, 401)
+  assert.deepEqual((await ask('/me/rank', LATE)).json(), { rank: all.buyers[3], of: 4 })
+  assert.deepEqual((await ask('/me/rank', GIVER)).json(), { rank: null, of: 4 }, 'gifts given count for nobody')
+  assert.deepEqual((await ask('/me/rank', GETTER)).json(), { rank: null, of: 4 }, 'nor do gifts opened')
+
+  // A hidden frame takes its points with it.
+  const { rows } = await db.query<{ id: string }>("update frames set status = 'hidden' where x = 520 and y = 498 returning id")
+  assert.deepEqual((await top()).buyers.map((b: { place: number; name: string }) => [b.place, b.name]), [[1, 'N'], [2, 'Head'], [3, 'Late']])
+  await db.query("update frames set status = 'active' where id = $1", [rows[0]!.id])
 })
 
 test('cancel frees the spot', { skip }, async () => {
