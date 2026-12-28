@@ -99,6 +99,11 @@ export interface CellsAnswer {
   gift: (0 | 1 | 2)[]
   /** Community id, 0 for none. */
   community: number[]
+  /**
+   * The named communities: `head` the id of the head's frame, `photo` the key
+   * of the community's own picture ('': the head's photo stands for it).
+   */
+  communities: { id: number; head: number; photo: string }[]
   /** When it was paid: `paidBase + paid[i]` seconds since the epoch; paid[i] is -1 when unknown. */
   paidBase: number
   paid: number[]
@@ -159,18 +164,23 @@ export interface CommunityTopRow {
   /** The head counted. */
   members: number
   place: number
+  /** Its picture: its own, else the head's photo. */
+  photoUrl: string | null
   head: { id: number; number: number | null; name: string; photoUrl: string | null }
 }
 
 /** GET /communities?limit&q (q: only those whose name has it in it) */
 export interface CommunityTop { total: number; communities: CommunityTopRow[] }
 
-/** GET /communities/:id, PUT /me/communities: a community's plate. */
+/** GET /communities/:id: a community's plate. */
 export interface CommunityAnswer {
   id: number
   name: string
   description: string
   createdAt: string
+  /** Its picture: its own (ownPhoto), else the head's photo. */
+  photoUrl: string | null
+  ownPhoto: boolean
   /** The head counted. */
   members: number
   /** Its place in the top, of how many. */
@@ -262,20 +272,57 @@ export interface MyFrame extends ApiFrame { members: number; inGroup: boolean }
 /** A gift the owner gave that is still wrapped, with its link's token. */
 export interface MyGift extends ApiFrame { giftToken: string | null }
 
-/** A community headed by one of the owner's frames. */
-export interface MyCommunity { id: number; headFrameId: number; name: string; description: string }
+/** A community headed by one of the owner's frames. photoUrl, members: as in CommunityAnswer. */
+export interface MyCommunity {
+  id: number
+  headFrameId: number
+  name: string
+  description: string
+  photoUrl: string | null
+  ownPhoto: boolean
+  members: number
+}
+
+/**
+ * A group round somebody else's frame that the owner's frames settled in. Its
+ * head may not have named it yet: then it has no id and no name.
+ */
+export interface MyGroup {
+  id: number | null
+  name: string | null
+  description: string
+  photoUrl: string | null
+  /** The head counted. */
+  members: number
+  head: ApiFrame
+  headHandle: string | null
+  /** The owner's frames in it, oldest first. */
+  frameIds: number[]
+}
 
 /** A gift the owner gave that someone opened: only its zone and when, never the frame it became. */
 export interface MyOpenedGift { zone: ZoneId; openedAt: string }
 
 /** GET /me/frames */
-export interface MyFramesAnswer { frames: MyFrame[]; gifts: MyGift[]; opened: MyOpenedGift[]; communities: MyCommunity[] }
+export interface MyFramesAnswer {
+  frames: MyFrame[]
+  gifts: MyGift[]
+  opened: MyOpenedGift[]
+  communities: MyCommunity[]
+  groups: MyGroup[]
+}
 
 /** GET /me/country: worked out from the request, nothing stored. */
 export interface CountryAnswer { country: string | null }
 
-/** PUT /me/communities */
-export interface CommunityRequest { frameId: number; name: string; description?: string }
+/**
+ * PUT /me/communities. The picture: photoKey (an uploaded photo, POST
+ * /photos), null for the head's photo, or left out to keep it as it is.
+ */
+export interface CommunityRequest { frameId: number; name: string; description?: string; photoKey?: string | null }
+
+/** PUT /me/communities: the plate, and every live frame in the community, its head first. */
+export interface NamedCommunity extends CommunityAnswer { frameIds: number[] }
 
 // ---- Profiles ---------------------------------------------------------------
 

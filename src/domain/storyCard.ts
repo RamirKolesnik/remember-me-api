@@ -110,7 +110,7 @@ export async function storyPlan(f: StoryCard, width: StoryWidth): Promise<StoryP
   }
 
   // Instagram's own buttons cover the top 230 px and the bottom 240: the words stay between.
-  const title = { px: 100, face: 'blackletter', color: '#EE6A55', drop: 6 } as const
+  const title = { px: 86, face: 'blackletter', color: '#EE6A55', drop: 6 } as const
   const first = folio.y * u + 170
   if (heart || !f.number) {
     lines.push({ ...title, text: heart ? 'I own the heart' : "I'm on", y: first })

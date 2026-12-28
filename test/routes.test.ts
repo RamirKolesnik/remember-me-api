@@ -256,7 +256,7 @@ test('the wall after the first purchase', { skip }, async () => {
     photoBase: `${API}/photos/`,
     id: [first], number: [firstNumber], x: [whole.x], y: [whole.y], size: [whole.size],
     name: [whole.name], photo: [whole.photoUrl ? whole.photoUrl.slice(`${API}/photos/`.length) : ''],
-    country: [whole.country ?? ''], gift: [0], community: [0],
+    country: [whole.country ?? ''], gift: [0], community: [0], communities: [],
     paidBase: Math.floor(Date.parse(whole.placedAt) / 1000), paid: [0],
   })
   const p =await json(shop, '/wall/pricing')
@@ -421,6 +421,14 @@ test('communities: nine settle round a frame, then its owner names it', { skip }
   assert.equal((await name(MEMBER, { frameId: head, name: 'Ci Owls' })).statusCode, 403, 'not the head\'s owner')
   assert.equal((await name(MEMBER, { frameId: ninth, name: 'Ci Owls' })).statusCode, 422, 'a member never heads one')
   assert.equal((await name(HEAD, { frameId: head, name: 'owls.com' })).statusCode, 422)
+  assert.equal((await name(HEAD, { frameId: head, name: 'Ci Owls', photoKey: 'nope' })).json().error, 'unknown_photo')
+  // Before it has a name the member already sees the group they settled in.
+  const nameless = (await json(shop, '/me/frames', { key: MEMBER })).groups
+  assert.equal(nameless.length, 1)
+  assert.deepEqual([nameless[0].id, nameless[0].name, nameless[0].members, nameless[0].head.id], [null, null, 10, head])
+  assert.equal(nameless[0].frameIds.length, 9)
+  assert.equal(nameless[0].frameIds.at(-1), ninth)
+  assert.deepEqual((await json(shop, '/me/frames', { key: HEAD })).groups, [], 'its own head is not in it')
 
   const res = await name(HEAD, { frameId: head, name: '  Ci   Owls ', description: 'Up late' })
   assert.equal(res.statusCode, 200, res.body)
@@ -428,6 +436,8 @@ test('communities: nine settle round a frame, then its owner names it', { skip }
   assert.equal(c.name, 'Ci Owls')
   assert.equal(c.description, 'Up late')
   assert.deepEqual([c.members, c.place, c.of], [10, 1, 1])
+  assert.deepEqual([c.photoUrl, c.ownPhoto], [null, false], 'the head has no photo')
+  assert.deepEqual([c.frameIds.length, c.frameIds[0], c.frameIds.at(-1)], [10, head, ninth])
   const top = await json(shop, '/communities')
   assert.equal(top.total, 1)
   assert.deepEqual([top.communities[0].id, top.communities[0].name, top.communities[0].members], [c.id, 'Ci Owls', 10])
@@ -450,11 +460,23 @@ test('communities: nine settle round a frame, then its owner names it', { skip }
   await fresh.close()
   const communityIn = (id: number) => cells.community[cells.id.indexOf(id)]
   assert.deepEqual([communityIn(head), communityIn(ninth), communityIn(first)], [c.id, c.id, 0])
+  assert.deepEqual(cells.communities, [{ id: c.id, head, photo: '' }])
   const mine = await json(shop, '/me/frames', { key: HEAD })
-  assert.deepEqual(mine.communities, [{ id: c.id, headFrameId: head, name: 'Ci Owls', description: 'Up late' }])
+  assert.deepEqual(mine.communities, [
+    { id: c.id, headFrameId: head, name: 'Ci Owls', description: 'Up late', photoUrl: null, ownPhoto: false, members: 10 },
+  ])
+  const [group] = (await json(shop, '/me/frames', { key: MEMBER })).groups
+  assert.deepEqual([group.id, group.name, group.description, group.members], [c.id, 'Ci Owls', 'Up late', 10])
+  // Its own picture: taken, kept when left out, taken off with null.
+  const own = `${API}/photos/${photoKey}`
+  const pictured = (await name(HEAD, { frameId: head, name: 'Ci Owls', photoKey })).json()
+  assert.deepEqual([pictured.photoUrl, pictured.ownPhoto], [own, true])
+  assert.equal((await json(shop, '/communities')).communities[0].photoUrl, own)
   // Renaming keeps it.
-  const renamed = await name(HEAD, { frameId: head, name: 'Ci Night Owls' })
-  assert.deepEqual([renamed.json().id, renamed.json().name], [c.id, 'Ci Night Owls'])
+  const renamed = (await name(HEAD, { frameId: head, name: 'Ci Night Owls' })).json()
+  assert.deepEqual([renamed.id, renamed.name, renamed.photoUrl], [c.id, 'Ci Night Owls', own])
+  const bared = (await name(HEAD, { frameId: head, name: 'Ci Night Owls', photoKey: null })).json()
+  assert.deepEqual([bared.photoUrl, bared.ownPhoto], [null, false])
 })
 
 test('ranks: buyers by the zones of what they bought for themselves', { skip }, async () => {

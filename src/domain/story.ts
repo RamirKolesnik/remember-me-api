@@ -37,8 +37,7 @@ export const initialsOf = (name: string) =>
 const FACES: Record<StoryFace, { family: string; file: string; rise: number; lean?: number }> = {
   regular: { family: 'Inter', file: 'Inter-Regular.otf', rise: 1.925 },
   semibold: { family: 'Inter SemiBold', file: 'Inter-SemiBold.otf', rise: 1.925 },
-  // The comma: without it Pango reads the 12 as a size.
-  blackletter: { family: 'Jacquard 12,', file: 'Jacquard12-Regular.ttf', rise: 1.24 },
+  blackletter: { family: 'Texturina Bold', file: 'Texturina-Bold.ttf', rise: 1.6 },
   number: { family: 'Doto Black', file: 'Doto-Black.ttf', rise: 1.385, lean: 0.05 },
   pixel: { family: 'Pixelify Sans', file: 'PixelifySans-Regular.ttf', rise: 1.275 },
 }

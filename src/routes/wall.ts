@@ -22,13 +22,16 @@ export interface CellRow {
   paid_at: Date | null
 }
 
+export interface CellCommunityRow { id: string; head_frame: string; photo_key: string | null }
+
 const GIFT_CODE = { wrapped: 1, unwrapped: 2 } as const
 
 /** Live frames as columns (see CellsAnswer): a fraction of the JSON of /wall/frames. */
-export function cellsView(photoBase: string, rows: CellRow[]): CellsAnswer {
+export function cellsView(photoBase: string, rows: CellRow[], communities: CellCommunityRow[] = []): CellsAnswer {
   const a: CellsAnswer = {
     photoBase,
     id: [], number: [], x: [], y: [], size: [], name: [], photo: [], country: [], gift: [], community: [],
+    communities: communities.map((c) => ({ id: Number(c.id), head: Number(c.head_frame), photo: c.photo_key ?? '' })),
     paidBase: 0, paid: [],
   }
   // Times from the first payment on, so the numbers stay short.
@@ -69,11 +72,17 @@ export async function wallRoutes(app: FastifyInstance, { config, db, photoBase, 
   // The whole wall, light: what the site draws it from when it opens. Notes
   // are left out; a card asks for its own (/frames/:id).
   const cells = cached(CELLS_TTL_MS, async () => {
-    const { rows } = await db.query<CellRow>(
-      `select id, number, x, y, size, name, photo_key, country, gift_state, paid_at, community
-       from frames where status = 'active' order by id`,
-    )
-    return cellsView(photoBase, rows)
+    const [{ rows }, { rows: communities }] = await Promise.all([
+      db.query<CellRow>(
+        `select id, number, x, y, size, name, photo_key, country, gift_state, paid_at, community
+         from frames where status = 'active' order by id`,
+      ),
+      db.query<CellCommunityRow>(
+        `select c.id, c.head_frame, c.photo_key from communities c
+         join frames h on h.id = c.head_frame and h.status = 'active' order by c.id`,
+      ),
+    ])
+    return cellsView(photoBase, rows, communities)
   })
   app.get('/wall/cells', async (_req, reply) => {
     const body = await cells()
