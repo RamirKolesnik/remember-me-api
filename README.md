@@ -32,7 +32,8 @@ Backend of remember.me: frames on a 1000×1000 wall, holds while a buyer pays, p
 | GET | `/communities?limit&q` | the communities' top, most members first (default 10, up to 50); with `q`, only those whose name has that text in it, wherever they stand (each with its own `place`; the whole name, then its start, then a word's start, then anywhere). `total`: every community |
 | GET | `/ranks/buyers?limit` | the buyers with the most points (`ZONE_POINTS` in `wall.ts`: only the zone of the frames they bought for themselves counts, gifts count for nobody), with their public profile and frames by zone (default 50, up to 100); shared for 15 s |
 | GET | `/me/rank` | the owner key's own place in that ranking (`rank: null` before it buys a frame for itself), `of` how many |
-| GET | `/communities/:id` | a community's plate: name, description, members, place of how many, its head frame |
+| GET | `/communities/:id` | a community's plate: name, description, picture (its own, else the head's photo), members, place of how many, its head frame |
+| PUT | `/me/communities` | name or rename the community round one of the owner key's frames (`frameId`, `name`, `description`; the picture: `photoKey` from `POST /photos`, `null` for the head's photo, left out keeps it); the first time only once more than 8 people settled round it. Answers with the plate and `frameIds`, its live frames |
 | GET/PUT | `/me/profile` | the owner key's own profile (`profile: null` before its first frame): read or change (`handle`, `name`, `bio`; the picture: `photoKey` from `POST /photos` or `photoFrameId`, neither keeps it). Always public: there is no taking it down |
 
 Not wired yet: photo upload and moderation, the captcha provider, the payment provider. Until a payment provider is configured, `POST /reservations` answers `503 payments_unavailable`.
@@ -54,7 +55,7 @@ The frame goes live at once and gets its number and story card like any other. A
 
 Every frame that goes live gets a number (`I'm #4,812 on the wall. Forever.`), handed out by a trigger in `db/migrations/003_frame_numbers_and_stories.sql` in the order frames are activated.
 
-`src/domain/story.ts` draws the 9:16 card with sharp: the site's leather folio over the wall, with the number, the photo in pewter (or the initials), the name, and a wax seal for every tag. The neighbours on the wall behind are made up. Where everything goes is in `src/domain/storyCard.ts`, shared with the site; the art is small PNGs in `assets/story`, printed by `npm run story-art` in the web repo. Text is set with the bundled fonts (`assets/fonts`, all SIL OFL: Inter, Jacquard 12, Doto, Pixelify Sans), so cards look the same on every server.
+`src/domain/story.ts` draws the 9:16 card with sharp: the site's leather folio over the wall, with the number, the photo in pewter (or the initials), the name, and a wax seal for every tag. The neighbours on the wall behind are made up. Where everything goes is in `src/domain/storyCard.ts`, shared with the site; the art is small PNGs in `assets/story`, printed by `npm run story-art` in the web repo. Text is set with the bundled fonts (`assets/fonts`, all SIL OFL: Inter, Texturina, Doto, Pixelify Sans), so cards look the same on every server.
 
 After a payment the server renders the card in the background and keeps it in `frame_stories`. A card that isn't ready yet is rendered when someone asks for it. The queue is the database (paid frames with no card), so a restart loses nothing; it may move to BullMQ with Redis later. With object storage on (below) cards go to the bucket and `/frames/:id/story.jpg` redirects there. `STORY_SITE_LABEL` sets the site name printed on the card (default: `FRONTEND_URL` without the scheme).
 

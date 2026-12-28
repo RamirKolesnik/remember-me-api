@@ -23,12 +23,14 @@ const UNWRAPPED_MAX_AGE_MS = 86_400_000
 export interface CommunityRow {
   id: string; name: string; description: string; created_at: Date; head_frame: string
   head_number: number | null; head_name: string; head_photo: string | null
+  /** The community's own picture; null: the head's photo stands for it. */
+  photo_key: string | null
   members: number; place: string; total: string
 }
 /** Live communities with their size and place in the top. */
 export const COMMUNITY_TABLE = `
   select t.*, rank() over (order by t.members desc) as place, count(*) over () as total from (
-    select c.id, c.name, c.description, c.created_at, c.head_frame,
+    select c.id, c.name, c.description, c.created_at, c.head_frame, c.photo_key,
            h.number as head_number, h.name as head_name, h.photo_key as head_photo,
            1 + group_size(c.head_frame) as members
     from communities c join frames h on h.id = c.head_frame and h.status = 'active'
@@ -87,12 +89,11 @@ export function feeds(db: pg.Pool, photoBase: string) {
     `select country, count(*) as n from frames where status = 'active' group by country`,
   ).then(({ rows }): CountryStats => rankCountries(rows.map((r) => ({ country: r.country, n: Number(r.n) })))))
 
+  const link = (key: string | null) => (key ? photoUrl(photoBase, key) : null)
   const topRow = (c: CommunityRow): CommunityTopRow => ({
     id: Number(c.id), name: c.name, members: Number(c.members), place: Number(c.place),
-    head: {
-      id: Number(c.head_frame), number: c.head_number, name: c.head_name,
-      photoUrl: c.head_photo ? photoUrl(photoBase, c.head_photo) : null,
-    },
+    photoUrl: link(c.photo_key ?? c.head_photo),
+    head: { id: Number(c.head_frame), number: c.head_number, name: c.head_name, photoUrl: link(c.head_photo) },
   })
 
   // The communities' top: most members first.
